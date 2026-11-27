@@ -1,0 +1,15 @@
+node_modules
+.env
+.env.*
+!.env.example
+.storage
+.storage-test
+coverage
+tests
+*.log
+Dockerfile
+.dockerignore
+# Development-only tools (they also refuse to run in production)
+scripts
+prisma/seed-demo.js
+prisma/demo-*.js

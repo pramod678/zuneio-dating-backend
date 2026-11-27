@@ -1,0 +1,59 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { ok } from '../../common/response.js';
+import { parse } from '../../common/validate.js';
+import { badRequest } from '../../common/errors.js';
+import { billingProvider } from '../../providers/index.js';
+import * as billing from './billing.service.js';
+
+/** Plans, purchases and entitlements for members (FR-MON-01..05). */
+export const billingRouter = Router();
+
+const platform = z.enum(['google_play', 'app_store', 'dev']);
+const purchase = z.object({ productId: z.string().min(1).max(200), purchaseToken: z.string().min(8).max(4096) });
+
+billingRouter.get('/plans', async (req, res) => {
+  const p = req.query.platform ? parse(platform, req.query.platform) : undefined;
+  ok(res, await billing.memberCatalogue(p));
+});
+
+/** The app sends what the store returned; nothing is granted until the store confirms it here. */
+billingRouter.post('/purchases/verify', async (req, res) => {
+  const b = parse(purchase.extend({ platform }), req.body);
+  const r = await billing.verifyPurchase(req.user, b, req);
+  ok(res, { recorded: r.recorded, ...(await billing.memberBilling(req.user.user_id)) });
+});
+
+billingRouter.post('/purchases/restore', async (req, res) => {
+  const b = parse(z.object({ platform, purchases: z.array(purchase).max(50) }), req.body);
+  const results = await billing.restorePurchases(req.user, b, req);
+  ok(res, { results, ...(await billing.memberBilling(req.user.user_id)) });
+});
+
+billingRouter.get('/me/entitlements', async (req, res) => {
+  ok(res, await billing.memberBilling(req.user.user_id));
+});
+
+billingRouter.get('/me/purchases', async (req, res) => {
+  ok(res, await billing.purchaseHistory(req.user.user_id));
+});
+
+billingRouter.post('/me/boosts', async (req, res) => {
+  ok(res, await billing.startBoost(req.user, req), 201);
+});
+
+billingRouter.put('/me/incognito', async (req, res) => {
+  const { enabled } = parse(z.object({ enabled: z.boolean() }), req.body);
+  ok(res, await billing.setIncognito(req.user, enabled));
+});
+
+/**
+ * Store server notifications (FR-MON-03): renewals, cancellations, grace periods, refunds and
+ * revocations. The provider checks the signature before anything is applied.
+ */
+export async function storeWebhook(req, res) {
+  const p = parse(platform, req.params.platform);
+  const event = await billingProvider.parseNotification(p, { headers: req.headers, body: req.body ?? {} });
+  if (!event?.event) throw badRequest('BILLING_UNKNOWN_EVENT', 'Unknown event');
+  ok(res, await billing.applyStoreEvent(p, event));
+}

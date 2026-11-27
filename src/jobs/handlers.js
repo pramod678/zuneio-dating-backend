@@ -1,0 +1,19 @@
+import { processMedia } from '../modules/media/media.processor.js';
+import { deliverPush } from '../modules/notifications/notifications.service.js';
+import { buildExport, sweepAccounts } from '../modules/account/account.service.js';
+import { growthSweep, notifyCityOpened } from '../modules/growth/growth.service.js';
+import { verificationSweep } from '../modules/verification/verification.service.js';
+import { reconcileSubscriptions } from '../modules/billing/billing.service.js';
+
+/** Job name → handler. Handlers must be idempotent: jobs can be retried. */
+export const handlers = {
+  'media.process': ({ mediaId }) => processMedia(BigInt(mediaId)),
+  'notification.push': ({ notificationId }) => deliverPush(BigInt(notificationId)),
+  'account.export': ({ exportId }) => buildExport(BigInt(exportId)),
+  // Scheduled (see worker.js): due account deletions and expired export files.
+  'account.sweep': () => sweepAccounts(),
+  'growth.city_opened': ({ cityId }) => notifyCityOpened(BigInt(cityId)),
+  'growth.sweep': () => growthSweep(),
+  'verification.sweep': () => verificationSweep(),
+  'billing.reconcile': () => reconcileSubscriptions(),
+};

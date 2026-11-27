@@ -1,0 +1,69 @@
+import { storage } from '../../providers/index.js';
+import { ageFromDob } from './profile.helpers.js';
+import { publicLifestyle } from '../masters/lookups.service.js';
+import { masterImageUrl } from '../masters/masters.service.js';
+
+export const PUBLIC_PROFILE_INCLUDE = {
+  profile: true,
+  preference: true,
+  interests: { include: { interest: true } },
+  lookups: { include: { lookup: true } },
+  visibility: true,
+  prompt_answers: { include: { prompt: true }, orderBy: { display_order: 'asc' } },
+  media: {
+    where: { is_deleted: false, moderation_status: 'approved' },
+    orderBy: { display_order: 'asc' },
+  },
+};
+
+export function photoUrl(media) {
+  return storage.createDownloadUrl(media.public_key);
+}
+
+/**
+ * What another member may see. Never includes DOB, contact details, coordinates or
+ * unapproved media (FR-PROF-*, FR-MSG-06, QA §13). Fields the member hid (FR-PROF-08) come back
+ * empty, the same as fields they never filled in, so hiding is not itself visible.
+ */
+export function publicProfile(user, { viewerInterestIds = new Set(), distanceBand = null } = {}) {
+  const p = user.profile;
+  const hidden = new Set(user.visibility?.hidden_fields ?? []);
+  const shown = (field, value) => (hidden.has(field) ? null : value);
+  return {
+    userId: user.user_id.toString(),
+    displayName: p.display_name,
+    age: ageFromDob(p.date_of_birth),
+    gender: p.gender,
+    pronouns: shown('pronouns', p.pronouns),
+    bio: p.bio,
+    education: shown('education', p.education),
+    profession: shown('profession', p.profession),
+    lifestyle: hidden.has('lifestyle') ? [] : publicLifestyle(user.lookups),
+    intent: user.preference?.intent ?? null,
+    // Photo verified (FR-PROF-09): the selfie matched their photos when reviewed. Not an identity check.
+    verified: Boolean(user.photo_verified_at),
+    distanceBand: shown('distance', distanceBand),
+    interests: user.interests.map((ui) => ({
+      id: ui.interest_id.toString(),
+      name: ui.interest.name,
+      icon: ui.interest.icon,
+      imageUrl: masterImageUrl(ui.interest.image_key),
+      shared: viewerInterestIds.has(ui.interest_id),
+    })),
+    prompts: user.prompt_answers
+      .filter((a) => a.moderation_status === 'approved')
+      .map((a) => ({ promptId: a.prompt_id.toString(), prompt: a.prompt.prompt_text, answer: a.answer_text })),
+    photos: user.media.map((m) => ({ id: m.media_id.toString(), url: photoUrl(m) })),
+  };
+}
+
+/** The member's own view of a photo includes moderation status. */
+export function ownMedia(m) {
+  return {
+    id: m.media_id.toString(),
+    status: m.moderation_status,
+    rejectionReason: m.rejection_reason,
+    order: m.display_order,
+    url: m.public_key ? photoUrl(m) : null,
+  };
+}

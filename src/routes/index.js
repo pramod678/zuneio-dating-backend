@@ -1,0 +1,77 @@
+import { Router } from 'express';
+import { env } from '../config/env.js';
+import { prisma } from '../common/prisma.js';
+import { ok } from '../common/response.js';
+import { getSettings } from '../common/settings.js';
+import { authenticate, notSuspended, requireActiveMember } from '../middleware/auth.js';
+import { authRouter, sessionsRouter } from '../modules/auth/auth.routes.js';
+import { catalogueRouter, meRouter } from '../modules/profiles/profiles.routes.js';
+import { mediaRouter } from '../modules/media/media.routes.js';
+import { discoveryRouter } from '../modules/discovery/discovery.routes.js';
+import { matchesRouter, usersRouter } from '../modules/matches/matches.routes.js';
+import { safetyRouter } from '../modules/safety/safety.routes.js';
+import { deviceTokenRouter, notificationsRouter } from '../modules/notifications/notifications.routes.js';
+import { appealsRouter } from '../modules/appeals/appeals.routes.js';
+import { conversationsRouter, icebreakersRouter } from '../modules/chat/chat.routes.js';
+import { accountRouter } from '../modules/account/account.routes.js';
+import { helpRouter, supportRouter } from '../modules/support/support.routes.js';
+import { supportMeta } from '../modules/support/support.service.js';
+import { growthRouter, publicCities } from '../modules/growth/growth.routes.js';
+import { verificationRouter } from '../modules/verification/verification.routes.js';
+import { billingRouter, storeWebhook } from '../modules/billing/billing.routes.js';
+
+export const apiRouter = Router();
+
+/** Public client config: limits, flags and minimum supported app version (SRS §7.1). */
+apiRouter.get('/config', async (req, res) => {
+  const s = await getSettings();
+  const flags = await prisma.tbl_feature_flag.findMany();
+  ok(res, {
+    minAppVersion: env.MIN_APP_VERSION,
+    termsVersion: env.TERMS_VERSION,
+    privacyVersion: env.PRIVACY_VERSION,
+    emergencyNumber: '112',
+    limits: {
+      minApprovedPhotos: s['discovery.min_approved_photos'],
+      maxPhotos: s['discovery.max_photos'],
+      maxMediaBytes: s['media.max_bytes'],
+      otpResendSeconds: s['otp.resend_cooldown_seconds'],
+      maxMessageLength: s['messages.max_length'],
+      passCooldownDays: s['discovery.pass_cooldown_days'],
+    },
+    realtimePath: '/realtime',
+    grievanceOfficer: supportMeta().grievanceOfficer,
+    features: Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])),
+  });
+});
+
+apiRouter.use('/auth', authRouter);
+apiRouter.use('/help', helpRouter);
+apiRouter.get('/growth/cities', publicCities);
+// Store server notifications: no member session; the provider verifies the store's signature.
+apiRouter.post('/webhooks/:platform', storeWebhook);
+
+// Everything below requires a signed-in member.
+apiRouter.use(authenticate);
+
+// Always reachable, even for suspended members: safety, appeals, sessions, notifications, data rights, support.
+apiRouter.use('/', safetyRouter);
+apiRouter.use('/moderation/appeals', appealsRouter);
+apiRouter.use('/me/sessions', sessionsRouter);
+apiRouter.use('/notifications', notificationsRouter);
+apiRouter.use('/me/device-tokens', deviceTokenRouter);
+apiRouter.use('/me/account', accountRouter);
+apiRouter.use('/support', supportRouter);
+
+apiRouter.use('/me/media', mediaRouter);
+apiRouter.use('/me/verification', notSuspended, verificationRouter);
+apiRouter.use('/me', meRouter);
+apiRouter.use('/', notSuspended, catalogueRouter);
+apiRouter.use('/', notSuspended, billingRouter);
+
+apiRouter.use('/discovery', requireActiveMember, discoveryRouter);
+apiRouter.use('/matches', requireActiveMember, matchesRouter);
+apiRouter.use('/users', requireActiveMember, usersRouter);
+apiRouter.use('/conversations', requireActiveMember, conversationsRouter);
+apiRouter.use('/icebreakers', requireActiveMember, icebreakersRouter);
+apiRouter.use('/growth', requireActiveMember, growthRouter);

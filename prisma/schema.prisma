@@ -1,0 +1,1338 @@
+// Zuneio – Prisma schema (Milestone 1: foundation + core MVP; Milestone 2: messaging, appeals, staff)
+// Conventions (SRS §6, §16): tbl_ prefix, BigInt IDs, created_by/updated_by/deleted_by audit
+// fields, created_date/updated_date timestamps, is_activated/is_deleted flags where suitable.
+// UTC timestamps only. Never store raw OTPs, passwords, tokens or card data.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────── Enums
+
+enum AccountStatus {
+  onboarding
+  active
+  deactivated
+  deletion_pending
+  deleted
+}
+
+enum AgeAssuranceStatus {
+  self_declared
+  verified
+}
+
+enum BillingPlatform {
+  google_play
+  app_store
+  dev
+}
+
+enum ProductKind {
+  subscription
+  consumable
+}
+
+enum CreditType {
+  boost
+  super_like
+}
+
+enum SubscriptionStatus {
+  active
+  grace_period
+  on_hold
+  expired
+  refunded
+  revoked
+}
+
+enum TransactionStatus {
+  completed
+  refunded
+  revoked
+}
+
+enum RefundStatus {
+  pending
+  approved
+  rejected
+  failed
+}
+
+enum VerificationStatus {
+  awaiting_selfie
+  pending
+  approved
+  rejected
+  expired
+  revoked
+}
+
+enum Gender {
+  woman
+  man
+  non_binary
+  other
+}
+
+enum Intent {
+  dating
+  friendship
+  long_term
+  other
+}
+
+enum MediaStatus {
+  pending_upload
+  processing
+  pending_review
+  approved
+  rejected
+}
+
+enum LikeType {
+  like
+  super_like
+}
+
+enum MatchStatus {
+  active
+  unmatched
+  blocked
+}
+
+enum ReportContentType {
+  profile
+  photo
+  prompt
+  message
+}
+
+enum CaseType {
+  child_safety
+  harassment
+  scam
+  content
+}
+
+enum CaseStatus {
+  open
+  in_review
+  escalated
+  actioned
+  dismissed
+}
+
+enum EnforcementType {
+  warning
+  content_removal
+  temporary_restriction
+  suspension
+  permanent_ban
+}
+
+enum ApprovalStatus {
+  approved
+  pending_approval
+  rejected
+}
+
+enum ActorType {
+  user
+  admin
+  system
+}
+
+enum AppealStatus {
+  pending
+  upheld
+  overturned
+}
+
+enum AdminStatus {
+  active
+  disabled
+}
+
+enum DeletionStatus {
+  pending
+  cancelled
+  completed
+}
+
+enum ExportStatus {
+  pending
+  ready
+  failed
+  expired
+}
+
+enum TicketCategory {
+  help
+  account
+  safety
+  billing
+  data_access
+  data_correction
+  grievance
+  feedback
+}
+
+enum CityStatus {
+  waitlist
+  open
+}
+
+enum InviteKind {
+  cohort
+  member
+}
+
+enum TicketStatus {
+  open
+  in_progress
+  waiting_on_member
+  resolved
+  closed
+}
+
+// ─────────────────────────────────────────────────────────── Identity
+
+/// User identity, login identifiers, account status, age assurance state.
+model tbl_user_master {
+  user_id              BigInt             @id @default(autoincrement())
+  phone_e164           String?            @unique
+  email                String?            @unique
+  account_status       AccountStatus      @default(onboarding)
+  age_assurance_status AgeAssuranceStatus @default(self_declared)
+  /// Set while the member holds the photo-verified badge (FR-PROF-09); the decision itself is in tbl_user_verification.
+  photo_verified_at    DateTime?
+  age_confirmed_at     DateTime?
+  /// Cached flag recomputed whenever profile, media, preference or status changes.
+  discovery_eligible   Boolean            @default(false)
+  restricted_until     DateTime?
+  suspended_until      DateTime?
+  banned_at            DateTime?
+  last_active_at       DateTime?
+  created_by           BigInt?
+  updated_by           BigInt?
+  deleted_by           BigInt?
+  created_date         DateTime?          @default(now())
+  updated_date         DateTime?          @updatedAt
+  is_activated         Boolean?           @default(true)
+  is_deleted           Boolean?           @default(false)
+
+  profile             tbl_user_profile?
+  preference          tbl_user_preference?
+  location_cell       tbl_user_location_cell?
+  sessions            tbl_user_session[]
+  consents            tbl_consent_record[]
+  interests           tbl_user_interest[]
+  prompt_answers      tbl_user_prompt_answer[]
+  lookups             tbl_user_lookup[]
+  media               tbl_profile_media[]
+  likes_sent          tbl_user_like[]              @relation("like_actor")
+  likes_received      tbl_user_like[]              @relation("like_target")
+  passes_sent         tbl_user_pass_history[]      @relation("pass_actor")
+  blocks_made         tbl_user_block[]             @relation("block_blocker")
+  blocks_received     tbl_user_block[]             @relation("block_blocked")
+  matches_low         tbl_match_master[]           @relation("match_low")
+  matches_high        tbl_match_master[]           @relation("match_high")
+  reports_made        tbl_user_report[]            @relation("report_reporter")
+  reports_received    tbl_user_report[]            @relation("report_reported")
+  moderation_cases    tbl_moderation_case[]
+  enforcement_actions tbl_enforcement_action[]
+  notifications       tbl_notification[]
+  device_tokens       tbl_device_token[]
+  messages_sent       tbl_message[]
+  appeals             tbl_moderation_appeal[]
+  notification_pref   tbl_notification_preference?
+  visibility          tbl_user_visibility_setting?
+  deletion_requests   tbl_user_deletion_request[]
+  data_exports        tbl_data_export[]
+  support_tickets     tbl_support_ticket[]
+  waitlist_entry      tbl_city_waitlist?
+  invite_codes        tbl_invite_code[]
+  invite_redemption   tbl_invite_redemption?
+  verifications       tbl_user_verification[]
+  subscriptions       tbl_user_subscription[]
+  transactions        tbl_payment_transaction[]
+  credits             tbl_user_credit[]
+  boosts              tbl_user_boost[]
+
+  @@index([account_status, discovery_eligible])
+}
+
+/// Hashed OTP challenges. The raw code is never stored (SRS §8.2).
+model tbl_otp_request {
+  otp_id       BigInt    @id @default(autoincrement())
+  channel      String // phone | email
+  identifier   String // normalized E.164 phone or lower-cased email
+  code_hash    String
+  attempts     Int       @default(0)
+  expires_at   DateTime
+  consumed_at  DateTime?
+  request_ip   String?
+  device_id    String?
+  created_date DateTime  @default(now())
+
+  @@index([identifier, created_date])
+}
+
+/// Refresh/session metadata, device, expiry, revocation.
+model tbl_user_session {
+  session_id         BigInt    @id @default(autoincrement())
+  user_id            BigInt
+  refresh_token_hash String    @unique
+  device_id          String?
+  device_name        String?
+  platform           String?
+  ip_address         String?
+  last_activity_at   DateTime  @default(now())
+  expires_at         DateTime
+  revoked_at         DateTime?
+  revoked_reason     String?
+  created_date       DateTime  @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([user_id, revoked_at])
+}
+
+/// Notice version, purpose, choice, timestamp and evidence (FR-AUTH-05, FR-ACC-04).
+model tbl_consent_record {
+  consent_id     BigInt   @id @default(autoincrement())
+  user_id        BigInt
+  purpose        String // terms | privacy | age_18_plus | location | marketing | analytics ...
+  notice_version String
+  granted        Boolean
+  evidence       Json?
+  created_date   DateTime @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([user_id, purpose, created_date])
+}
+
+/// Account/device risk signals (fraud, underage attempts, ban evasion). Identifiers are hashed.
+model tbl_risk_signal {
+  risk_signal_id BigInt   @id @default(autoincrement())
+  subject_hash   String
+  signal_type    String
+  metadata       Json?
+  retain_until   DateTime
+  created_date   DateTime @default(now())
+
+  @@index([subject_hash, signal_type])
+}
+
+// ─────────────────────────────────────────────────────────── Profile
+
+model tbl_user_profile {
+  profile_id       BigInt    @id @default(autoincrement())
+  user_id          BigInt    @unique
+  display_name     String?
+  date_of_birth    DateTime  @db.Date
+  gender           Gender?
+  pronouns         String?
+  bio              String?
+  education        String?
+  profession       String?
+  /// Last onboarding step the member completed, so onboarding can resume (SRS §11).
+  onboarding_step  String?
+  /// Pause discovery (FR-PROF-08).
+  discovery_paused Boolean   @default(false)
+  created_by       BigInt?
+  updated_by       BigInt?
+  created_date     DateTime? @default(now())
+  updated_date     DateTime? @updatedAt
+  is_deleted       Boolean?  @default(false)
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([gender, date_of_birth])
+}
+
+/// Discovery preferences and relationship intent.
+model tbl_user_preference {
+  preference_id         BigInt    @id @default(autoincrement())
+  user_id               BigInt    @unique
+  intent                Intent?
+  age_min               Int       @default(18)
+  age_max               Int       @default(60)
+  distance_km           Int       @default(50)
+  /// Empty array means "everyone".
+  gender_preferences    Gender[]  @default([])
+  intent_preferences    Intent[]  @default([])
+  /// FR-MSG-09: reciprocal; when either member turns it off, neither sees read state.
+  read_receipts_enabled Boolean   @default(true)
+  created_date          DateTime? @default(now())
+  updated_date          DateTime? @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+/// Restricted store of the latest coarse geohash cell per user – no precise coordinates.
+model tbl_user_location_cell {
+  user_id      BigInt   @id
+  geohash      String
+  updated_date DateTime @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([geohash])
+}
+
+model tbl_interest_master {
+  interest_id   BigInt    @id @default(autoincrement())
+  name          String    @unique
+  category      String
+  /// Material icon key from modules/masters/icons.json; shown on chips in the app.
+  icon          String?
+  /// Optional admin-uploaded photo (storage key, 512×512 JPEG).
+  image_key     String?
+  display_order Int       @default(0)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime? @default(now())
+  updated_date  DateTime? @updatedAt
+  is_activated  Boolean?  @default(true)
+  is_deleted    Boolean?  @default(false)
+
+  users tbl_user_interest[]
+}
+
+model tbl_user_interest {
+  user_interest_id BigInt   @id @default(autoincrement())
+  user_id          BigInt
+  interest_id      BigInt
+  created_date     DateTime @default(now())
+
+  user     tbl_user_master     @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  interest tbl_interest_master @relation(fields: [interest_id], references: [interest_id])
+
+  @@unique([user_id, interest_id])
+  @@index([interest_id])
+}
+
+model tbl_prompt_master {
+  prompt_id     BigInt    @id @default(autoincrement())
+  prompt_text   String    @unique
+  category      String
+  locale        String    @default("en")
+  display_order Int       @default(0)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime? @default(now())
+  updated_date  DateTime? @updatedAt
+  is_activated  Boolean?  @default(true)
+  is_deleted    Boolean?  @default(false)
+
+  answers tbl_user_prompt_answer[]
+}
+
+model tbl_user_prompt_answer {
+  answer_id         BigInt      @id @default(autoincrement())
+  user_id           BigInt
+  prompt_id         BigInt
+  answer_text       String
+  display_order     Int         @default(0)
+  moderation_status MediaStatus @default(approved)
+  created_date      DateTime?   @default(now())
+  updated_date      DateTime?   @updatedAt
+
+  user   tbl_user_master   @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  prompt tbl_prompt_master @relation(fields: [prompt_id], references: [prompt_id])
+
+  @@unique([user_id, prompt_id])
+}
+
+/// Admin-managed option lists for optional profile fields (FR-PROF-05): languages, education,
+/// habits. The list types and their rules live in code (`modules/masters/masters.registry.js`);
+/// the values are data. A value in use can be hidden but not deleted.
+model tbl_lookup_master {
+  lookup_id     BigInt    @id @default(autoincrement())
+  lookup_type   String
+  code          String
+  label         String
+  /// Material icon key from modules/masters/icons.json.
+  icon          String?
+  /// Optional admin-uploaded photo (storage key, 512×512 JPEG).
+  image_key     String?
+  display_order Int       @default(0)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime? @default(now())
+  updated_date  DateTime? @updatedAt
+  is_activated  Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+
+  users tbl_user_lookup[]
+
+  @@unique([lookup_type, code])
+  @@unique([lookup_type, label])
+  @@index([lookup_type, display_order])
+}
+
+/// A member's choice from a lookup list; `lookup_type` is copied so one list can be replaced at a time.
+model tbl_user_lookup {
+  user_lookup_id BigInt   @id @default(autoincrement())
+  user_id        BigInt
+  lookup_id      BigInt
+  lookup_type    String
+  created_date   DateTime @default(now())
+
+  user   tbl_user_master   @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  lookup tbl_lookup_master @relation(fields: [lookup_id], references: [lookup_id])
+
+  @@unique([user_id, lookup_id])
+  @@index([user_id, lookup_type])
+  @@index([lookup_id])
+}
+
+/// Media object key, order, moderation status and metadata (FR-PROF-06, SRS §5.3).
+model tbl_profile_media {
+  media_id          BigInt      @id @default(autoincrement())
+  user_id           BigInt
+  quarantine_key    String      @unique
+  public_key        String?     @unique
+  mime_type         String
+  size_bytes        Int
+  width             Int?
+  height            Int?
+  display_order     Int         @default(0)
+  moderation_status MediaStatus @default(pending_upload)
+  auto_check_result String?
+  rejection_reason  String?
+  reviewed_by       BigInt?
+  reviewed_at       DateTime?
+  created_date      DateTime?   @default(now())
+  updated_date      DateTime?   @updatedAt
+  is_deleted        Boolean?    @default(false)
+  deleted_by        BigInt?
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([user_id, moderation_status])
+  @@index([moderation_status, created_date])
+}
+
+// ─────────────────────────────────────────────────── Discovery & matching
+
+model tbl_user_like {
+  like_id          BigInt   @id @default(autoincrement())
+  actor_user_id    BigInt
+  target_user_id   BigInt
+  action_type      LikeType @default(like)
+  /// A Super Like paid for with a credit rather than the daily allowance.
+  paid_with_credit Boolean  @default(false)
+  created_date     DateTime @default(now())
+
+  actor  tbl_user_master @relation("like_actor", fields: [actor_user_id], references: [user_id], onDelete: Cascade)
+  target tbl_user_master @relation("like_target", fields: [target_user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([actor_user_id, target_user_id])
+  @@index([target_user_id])
+  @@index([actor_user_id, created_date])
+}
+
+/// Recent pass actions – supports cool-down reappearance (FR-DISC-14) and future rewind.
+model tbl_user_pass_history {
+  pass_id        BigInt   @id @default(autoincrement())
+  actor_user_id  BigInt
+  target_user_id BigInt
+  created_date   DateTime @default(now())
+
+  actor tbl_user_master @relation("pass_actor", fields: [actor_user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([actor_user_id, target_user_id])
+}
+
+/// Canonical ordering: user_low_id < user_high_id, unique per pair (SRS §6.2).
+model tbl_match_master {
+  match_id     BigInt      @id @default(autoincrement())
+  user_low_id  BigInt
+  user_high_id BigInt
+  status       MatchStatus @default(active)
+  matched_at   DateTime    @default(now())
+  unmatched_at DateTime?
+  unmatched_by BigInt?
+
+  user_low     tbl_user_master   @relation("match_low", fields: [user_low_id], references: [user_id], onDelete: Cascade)
+  user_high    tbl_user_master   @relation("match_high", fields: [user_high_id], references: [user_id], onDelete: Cascade)
+  conversation tbl_conversation?
+
+  @@unique([user_low_id, user_high_id])
+  @@index([user_high_id])
+}
+
+model tbl_conversation {
+  conversation_id BigInt    @id @default(autoincrement())
+  match_id        BigInt    @unique
+  is_open         Boolean   @default(true)
+  /// Set to the match time on creation, then to each new message; orders the inbox.
+  last_message_at DateTime  @default(now())
+  /// FR-MSG-04: members who muted notifications for this conversation.
+  muted_user_ids  BigInt[]  @default([])
+  created_date    DateTime  @default(now())
+  closed_at       DateTime?
+
+  match    tbl_match_master @relation(fields: [match_id], references: [match_id], onDelete: Cascade)
+  messages tbl_message[]
+}
+
+/// One-to-one chat message (FR-MSG-01..07). The body is AES-256-GCM encrypted at rest
+/// (FR-MSG-05); the database never holds message text in the clear.
+model tbl_message {
+  message_id        BigInt    @id @default(autoincrement())
+  conversation_id   BigInt
+  sender_user_id    BigInt
+  body_enc          String
+  /// Client-generated idempotency key so a retried send never duplicates a message.
+  client_message_id String?
+  /// Safety signals found at send time, e.g. payment_request, contact_sharing, external_link.
+  safety_flags      String[]  @default([])
+  delivered_at      DateTime?
+  read_at           DateTime?
+  created_date      DateTime  @default(now())
+  is_deleted        Boolean   @default(false)
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  sender       tbl_user_master  @relation(fields: [sender_user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([sender_user_id, client_message_id])
+  @@index([conversation_id, message_id])
+}
+
+/// Optional, editable conversation starters (FR-MSG-08). "{interest}" becomes a shared
+/// interest and "{prompt}" one of the other member's prompts; a template is skipped when its
+/// placeholder has nothing to fill it.
+model tbl_icebreaker_master {
+  icebreaker_id BigInt    @id @default(autoincrement())
+  template      String    @unique
+  display_order Int       @default(0)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime? @default(now())
+  updated_date  DateTime? @updatedAt
+  is_activated  Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+}
+
+// ───────────────────────────────────────────────────── Safety & moderation
+
+model tbl_user_block {
+  block_id        BigInt   @id @default(autoincrement())
+  blocker_user_id BigInt
+  blocked_user_id BigInt
+  created_date    DateTime @default(now())
+
+  blocker tbl_user_master @relation("block_blocker", fields: [blocker_user_id], references: [user_id], onDelete: Cascade)
+  blocked tbl_user_master @relation("block_blocked", fields: [blocked_user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([blocker_user_id, blocked_user_id])
+  @@index([blocked_user_id])
+}
+
+/// Configurable report reasons, each mapped to a case type and queue priority.
+model tbl_report_reason_master {
+  reason_code   String    @id
+  label         String
+  case_type     CaseType
+  /// 0 = immediate escalation, 1 = within 4h, 2 = within 24h (SRS §3.5 service levels).
+  priority      Int
+  /// Material icon key from modules/masters/icons.json, shown in the app's report sheet.
+  icon          String?
+  display_order Int       @default(0)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime? @default(now())
+  updated_date  DateTime? @updatedAt
+  is_activated  Boolean?  @default(true)
+  is_deleted    Boolean   @default(false)
+}
+
+model tbl_user_report {
+  report_id        BigInt            @id @default(autoincrement())
+  reference_code   String            @unique
+  reporter_user_id BigInt
+  reported_user_id BigInt
+  content_type     ReportContentType
+  content_ref      String?
+  reason_code      String
+  details          String?
+  case_id          BigInt?
+  idempotency_key  String?
+  /// Encrypted copy of a reported message, kept as moderation evidence (SRS §8.2).
+  evidence_enc     String?
+  created_date     DateTime          @default(now())
+
+  reporter tbl_user_master      @relation("report_reporter", fields: [reporter_user_id], references: [user_id], onDelete: Cascade)
+  reported tbl_user_master      @relation("report_reported", fields: [reported_user_id], references: [user_id], onDelete: Cascade)
+  case     tbl_moderation_case? @relation(fields: [case_id], references: [case_id])
+
+  @@unique([reporter_user_id, idempotency_key])
+  @@index([reported_user_id])
+  @@index([reporter_user_id, created_date])
+}
+
+/// Queue, assigned moderator, decision, reason and appeal state.
+model tbl_moderation_case {
+  case_id           BigInt     @id @default(autoincrement())
+  subject_user_id   BigInt
+  case_type         CaseType
+  priority          Int
+  status            CaseStatus @default(open)
+  assigned_admin_id BigInt?
+  /// member_report, or automated when chat safety signals escalated it (FR-SAFE-10).
+  origin            String     @default("member_report")
+  /// Signal summary for automated cases; never message text.
+  signals           Json?
+  due_at            DateTime
+  decision          String?
+  reason_code       String?
+  resolution_notes  String?
+  resolved_by       BigInt?
+  resolved_at       DateTime?
+  created_date      DateTime   @default(now())
+  updated_date      DateTime   @updatedAt
+
+  subject        tbl_user_master          @relation(fields: [subject_user_id], references: [user_id], onDelete: Cascade)
+  assigned_admin tbl_admin_user?          @relation(fields: [assigned_admin_id], references: [admin_id])
+  reports        tbl_user_report[]
+  enforcements   tbl_enforcement_action[]
+
+  @@index([status, priority, due_at])
+  @@index([subject_user_id, status])
+}
+
+model tbl_enforcement_action {
+  action_id       BigInt          @id @default(autoincrement())
+  user_id         BigInt
+  case_id         BigInt?
+  action_type     EnforcementType
+  reason_code     String
+  notes           String?
+  /// Media and prompt IDs removed by a content_removal action, restored if an appeal overturns it.
+  content_refs    Json?
+  starts_at       DateTime        @default(now())
+  ends_at         DateTime?
+  approval_status ApprovalStatus  @default(approved)
+  issued_by       BigInt
+  approved_by     BigInt?
+  approved_at     DateTime?
+  revoked_by      BigInt?
+  revoked_at      DateTime?
+  created_date    DateTime        @default(now())
+
+  user   tbl_user_master        @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  case   tbl_moderation_case?   @relation(fields: [case_id], references: [case_id])
+  appeal tbl_moderation_appeal?
+
+  @@index([user_id, approval_status])
+  @@index([approval_status, created_date])
+}
+
+/// Appeal of an enforcement decision (FR-SAFE-08). Decided by a reviewer who neither issued
+/// nor approved the original action; target turnaround is 3 business days (SRS §3.5).
+model tbl_moderation_appeal {
+  appeal_id      BigInt       @id @default(autoincrement())
+  reference_code String       @unique
+  action_id      BigInt       @unique
+  user_id        BigInt
+  statement      String
+  status         AppealStatus @default(pending)
+  due_at         DateTime
+  decided_by     BigInt?
+  decided_at     DateTime?
+  decision_notes String?
+  created_date   DateTime     @default(now())
+  updated_date   DateTime     @updatedAt
+
+  action   tbl_enforcement_action @relation(fields: [action_id], references: [action_id], onDelete: Cascade)
+  user     tbl_user_master        @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  reviewer tbl_admin_user?        @relation(fields: [decided_by], references: [admin_id])
+
+  @@index([status, due_at])
+  @@index([user_id])
+}
+
+// ───────────────────────────────────────────────────────── Notifications
+
+model tbl_notification {
+  notification_id BigInt    @id @default(autoincrement())
+  user_id         BigInt
+  category        String // match | like | safety | account
+  title           String
+  body            String
+  deep_link       String?
+  read_at         DateTime?
+  delivery_state  String    @default("queued")
+  created_date    DateTime  @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([user_id, created_date])
+}
+
+/// Notification categories and quiet hours (FR-NOTIF-02). Safety and account notices are
+/// always delivered; quiet hours hold back everything else.
+model tbl_notification_preference {
+  user_id             BigInt    @id
+  matches             Boolean   @default(true)
+  messages            Boolean   @default(true)
+  likes               Boolean   @default(true)
+  quiet_hours_enabled Boolean   @default(false)
+  /// Minutes after local midnight.
+  quiet_start_minute  Int       @default(1320)
+  quiet_end_minute    Int       @default(420)
+  timezone            String    @default("Asia/Kolkata")
+  created_date        DateTime? @default(now())
+  updated_date        DateTime? @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+model tbl_device_token {
+  device_token_id BigInt   @id @default(autoincrement())
+  user_id         BigInt
+  token           String   @unique
+  platform        String
+  device_id       String?
+  last_seen_at    DateTime @default(now())
+  created_date    DateTime @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+// ───────────────────────────────────────────────────────── Configuration
+
+/// Limits and tunables (FR-MON-01, §5.2 "plans, limits, prompts and flags stored in the database").
+model tbl_app_setting {
+  setting_key  String    @id
+  value        Json
+  description  String?
+  updated_by   BigInt?
+  updated_date DateTime? @updatedAt
+}
+
+model tbl_feature_flag {
+  flag_key           String    @id
+  enabled            Boolean   @default(false)
+  rollout_percentage Int       @default(100)
+  description        String?
+  updated_by         BigInt?
+  updated_date       DateTime? @updatedAt
+}
+
+// ───────────────────────────────────────────────────────── Admin & audit
+
+model tbl_admin_role {
+  role_id      BigInt    @id @default(autoincrement())
+  role_key     String    @unique
+  name         String
+  description  String?
+  created_date DateTime? @default(now())
+  updated_date DateTime? @updatedAt
+  is_activated Boolean?  @default(true)
+
+  permissions tbl_admin_role_permission[]
+  admins      tbl_admin_user[]
+}
+
+model tbl_admin_role_permission {
+  role_permission_id BigInt   @id @default(autoincrement())
+  role_id            BigInt
+  permission_key     String
+  created_date       DateTime @default(now())
+
+  role tbl_admin_role @relation(fields: [role_id], references: [role_id], onDelete: Cascade)
+
+  @@unique([role_id, permission_key])
+}
+
+model tbl_admin_user {
+  admin_id             BigInt      @id @default(autoincrement())
+  email                String      @unique
+  full_name            String
+  password_hash        String
+  role_id              BigInt
+  status               AdminStatus @default(active)
+  /// AES-256-GCM encrypted TOTP secret.
+  mfa_secret_enc       String?
+  mfa_enabled          Boolean     @default(false)
+  /// Set for accounts created or reset by another administrator: a new password is required
+  /// before any console access.
+  must_change_password Boolean     @default(false)
+  password_changed_at  DateTime?
+  failed_attempts      Int         @default(0)
+  locked_until         DateTime?
+  last_login_at        DateTime?
+  created_by           BigInt?
+  updated_by           BigInt?
+  created_date         DateTime?   @default(now())
+  updated_date         DateTime?   @updatedAt
+  is_deleted           Boolean?    @default(false)
+
+  role             tbl_admin_role                  @relation(fields: [role_id], references: [role_id])
+  sessions         tbl_admin_session[]
+  cases            tbl_moderation_case[]
+  appeals_decided  tbl_moderation_appeal[]
+  support_tickets  tbl_support_ticket[]
+  verifications    tbl_user_verification[]
+  refund_requests  tbl_refund_request[]            @relation("refund_requester")
+  refund_decisions tbl_refund_request[]            @relation("refund_decider")
+  role_changes     tbl_admin_role_change_request[] @relation("role_change_target")
+}
+
+/// Staff role changes need a second administrator ("four-eyes", SRS §4).
+model tbl_admin_role_change_request {
+  request_id   BigInt         @id @default(autoincrement())
+  admin_id     BigInt
+  from_role_id BigInt
+  to_role_id   BigInt
+  reason       String
+  status       ApprovalStatus @default(pending_approval)
+  requested_by BigInt
+  decided_by   BigInt?
+  decided_at   DateTime?
+  created_date DateTime       @default(now())
+
+  admin tbl_admin_user @relation("role_change_target", fields: [admin_id], references: [admin_id], onDelete: Cascade)
+
+  @@index([status, created_date])
+}
+
+model tbl_admin_session {
+  admin_session_id BigInt    @id @default(autoincrement())
+  admin_id         BigInt
+  token_hash       String    @unique
+  mfa_verified     Boolean   @default(false)
+  ip_address       String?
+  user_agent       String?
+  last_activity_at DateTime  @default(now())
+  expires_at       DateTime
+  revoked_at       DateTime?
+  created_date     DateTime  @default(now())
+
+  admin tbl_admin_user @relation(fields: [admin_id], references: [admin_id], onDelete: Cascade)
+
+  @@index([admin_id])
+}
+
+/// Tamper-evident audit trail: each entry hashes the previous entry's hash (FR-SAFE-09).
+model tbl_audit_log {
+  audit_id     BigInt    @id @default(autoincrement())
+  actor_type   ActorType
+  actor_id     BigInt?
+  action       String
+  object_type  String?
+  object_id    String?
+  reason       String?
+  metadata     Json?
+  ip_address   String?
+  request_id   String?
+  prev_hash    String?
+  entry_hash   String
+  created_date DateTime  @default(now())
+
+  @@index([actor_type, actor_id, created_date])
+  @@index([object_type, object_id])
+  @@index([action, created_date])
+}
+
+// ──────────────────────────────────────────── Account & data rights (Milestone 4)
+
+/// Field-level visibility (FR-PROF-08). Hidden fields are left out of every public profile.
+model tbl_user_visibility_setting {
+  user_id         BigInt    @id
+  /// Keys from HIDEABLE_FIELDS in profiles/visibility.js, e.g. profession, lifestyle.
+  hidden_fields   String[]  @default([])
+  /// Incognito (Gold): only people this member liked can see them, until this time (the entitlement's end).
+  incognito_until DateTime?
+  created_date    DateTime? @default(now())
+  updated_date    DateTime? @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+/// Account deletion with a grace period (FR-ACC-02). The account is erased when due_at passes,
+/// unless the member cancels or staff place a legal hold.
+model tbl_user_deletion_request {
+  request_id      BigInt         @id @default(autoincrement())
+  user_id         BigInt
+  status          DeletionStatus @default(pending)
+  reason          String?
+  /// Status to return to when the member cancels (active, deactivated or onboarding).
+  previous_status AccountStatus
+  due_at          DateTime
+  cancelled_at    DateTime?
+  completed_at    DateTime?
+  legal_hold      Boolean        @default(false)
+  hold_reason     String?
+  hold_by         BigInt?
+  created_date    DateTime       @default(now())
+  updated_date    DateTime?      @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id])
+
+  @@index([status, due_at])
+  @@index([user_id])
+}
+
+/// Personal data export (FR-ACC-03): a JSON file in storage, downloadable through short-lived
+/// signed links until expires_at, then removed.
+model tbl_data_export {
+  export_id     BigInt       @id @default(autoincrement())
+  user_id       BigInt
+  status        ExportStatus @default(pending)
+  storage_key   String?
+  size_bytes    Int?
+  error         String?
+  expires_at    DateTime?
+  completed_at  DateTime?
+  downloaded_at DateTime?
+  created_date  DateTime     @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([user_id, created_date])
+  @@index([status, expires_at])
+}
+
+/// Help, data-rights and grievance requests (FR-ACC-05/06) with a reference and a due date.
+model tbl_support_ticket {
+  ticket_id         BigInt         @id @default(autoincrement())
+  ticket_ref        String         @unique
+  user_id           BigInt
+  category          TicketCategory
+  subject           String
+  status            TicketStatus   @default(open)
+  /// 1 (urgent) – 4 (low).
+  priority          Int            @default(3)
+  assigned_admin_id BigInt?
+  /// Grievances must be acknowledged quickly (first_response_at) and resolved by due_at.
+  ack_due_at        DateTime?
+  due_at            DateTime
+  first_response_at DateTime?
+  resolved_at       DateTime?
+  resolution        String?
+  created_date      DateTime       @default(now())
+  updated_date      DateTime?      @updatedAt
+
+  user           tbl_user_master       @relation(fields: [user_id], references: [user_id])
+  assigned_admin tbl_admin_user?       @relation(fields: [assigned_admin_id], references: [admin_id])
+  messages       tbl_support_message[]
+
+  @@index([status, due_at])
+  @@index([user_id, created_date])
+}
+
+model tbl_support_message {
+  message_id   BigInt    @id @default(autoincrement())
+  ticket_id    BigInt
+  author_type  ActorType
+  author_id    BigInt?
+  body         String
+  created_date DateTime  @default(now())
+
+  ticket tbl_support_ticket @relation(fields: [ticket_id], references: [ticket_id], onDelete: Cascade)
+
+  @@index([ticket_id, message_id])
+}
+
+/// Help centre articles (FR-ACC-06), managed in Master data.
+model tbl_help_article {
+  article_id    BigInt    @id @default(autoincrement())
+  title         String    @unique
+  category      String
+  body          String
+  display_order Int       @default(0)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime? @default(now())
+  updated_date  DateTime? @updatedAt
+  is_activated  Boolean   @default(true)
+  is_deleted    Boolean   @default(false)
+}
+
+// ──────────────────────────────────────────────────────── Growth (Milestone 4)
+
+/// Launch cities (FR-GRO-01). A member belongs to the nearest city whose radius covers their
+/// ~5 km cell. Only the public city centre is stored, never a member's position.
+model tbl_city_master {
+  city_id          BigInt     @id @default(autoincrement())
+  name             String
+  state_name       String?
+  center_geohash   String
+  radius_km        Int        @default(30)
+  status           CityStatus @default(waitlist)
+  /// Waiting members needed before the city opens.
+  launch_threshold Int        @default(500)
+  /// Open automatically once the threshold is reached.
+  auto_open        Boolean    @default(false)
+  opened_at        DateTime?
+  created_by       BigInt?
+  updated_by       BigInt?
+  created_date     DateTime?  @default(now())
+  updated_date     DateTime?  @updatedAt
+  is_deleted       Boolean    @default(false)
+
+  waitlist tbl_city_waitlist[]
+  invites  tbl_invite_code[]
+
+  @@unique([name, state_name])
+  @@index([status])
+}
+
+/// One row per member waiting for (or let into) a city.
+model tbl_city_waitlist {
+  user_id      BigInt    @id
+  city_id      BigInt
+  joined_at    DateTime  @default(now())
+  /// Set when the city opened and the member was told.
+  notified_at  DateTime?
+  updated_date DateTime? @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  city tbl_city_master @relation(fields: [city_id], references: [city_id])
+
+  @@index([city_id, joined_at])
+}
+
+/// Invite codes (FR-GRO-02): cohort codes created by staff for a beta group, and each member's
+/// personal code. Redeeming one gives early access past a city waitlist.
+model tbl_invite_code {
+  code_id       BigInt     @id @default(autoincrement())
+  code          String     @unique
+  kind          InviteKind
+  label         String?
+  owner_user_id BigInt?
+  /// Cohort codes may be limited to one city.
+  city_id       BigInt?
+  max_uses      Int
+  used_count    Int        @default(0)
+  expires_at    DateTime?
+  created_by    BigInt?
+  created_date  DateTime   @default(now())
+  updated_date  DateTime?  @updatedAt
+  is_activated  Boolean    @default(true)
+
+  owner       tbl_user_master?        @relation(fields: [owner_user_id], references: [user_id], onDelete: Cascade)
+  city        tbl_city_master?        @relation(fields: [city_id], references: [city_id])
+  redemptions tbl_invite_redemption[]
+
+  @@index([owner_user_id])
+}
+
+/// A member can redeem one invite; the inviter is kept for future referral rewards (FR-MON-08).
+model tbl_invite_redemption {
+  user_id     BigInt   @id
+  code_id     BigInt
+  redeemed_at DateTime @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  code tbl_invite_code @relation(fields: [code_id], references: [code_id])
+
+  @@index([code_id])
+}
+
+/// Photo verification (FR-PROF-09): a selfie in a requested pose, compared with the member's photos.
+/// The selfie is deleted once decided (SRS retention); only outcome, reference and dates remain.
+model tbl_user_verification {
+  verification_id      BigInt             @id @default(autoincrement())
+  user_id              BigInt
+  method               String             @default("photo_pose")
+  /// manual = reviewed by staff. A third-party provider would set its own name and reference.
+  provider             String             @default("manual")
+  provider_ref         String?
+  pose_code            String
+  status               VerificationStatus @default(awaiting_selfie)
+  selfie_key           String?
+  challenge_expires_at DateTime
+  submitted_at         DateTime?
+  decided_at           DateTime?
+  decided_by           BigInt?
+  decision_reason      String?
+  evidence_deleted_at  DateTime?
+  created_date         DateTime           @default(now())
+  updated_date         DateTime?          @updatedAt
+
+  user     tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  reviewer tbl_admin_user? @relation(fields: [decided_by], references: [admin_id])
+
+  @@index([user_id, created_date])
+  @@index([status, submitted_at])
+}
+
+// ─────────────────────────────────────────────────────────────── Subscriptions (FR-MON-01..05)
+// Prices are set in the stores; amounts here are what the store reported. Plan prices in seed data
+// are placeholders (SRS §3.7). Entitlements are derived from active subscriptions, never from the client.
+
+/// A plan tier (Premium, Gold) and the benefits it unlocks, configured in admin (FR-MON-01).
+model tbl_subscription_plan {
+  plan_id       BigInt    @id @default(autoincrement())
+  plan_key      String    @unique
+  name          String
+  description   String?
+  /// Higher tier wins when a member holds more than one.
+  tier          Int
+  /// {dailyLikes, dailySuperLikes, seeWhoLiked, rewind, incognito, monthlyBoosts, advancedFilters}
+  entitlements  Json
+  display_order Int       @default(0)
+  is_activated  Boolean   @default(true)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime  @default(now())
+  updated_date  DateTime? @updatedAt
+
+  products      tbl_store_product[]
+  subscriptions tbl_user_subscription[]
+}
+
+/// A store product ID mapped to a plan (subscription) or a credit pack (consumable).
+model tbl_store_product {
+  product_id          BigInt          @id @default(autoincrement())
+  platform            BillingPlatform
+  store_product_id    String
+  kind                ProductKind
+  plan_id             BigInt?
+  /// ISO 8601 period for subscriptions, e.g. P1M.
+  billing_period      String?
+  credit_type         CreditType?
+  credit_quantity     Int?
+  /// Months a purchased credit stays usable.
+  credit_valid_months Int?
+  is_activated        Boolean         @default(true)
+  created_by          BigInt?
+  created_date        DateTime        @default(now())
+  updated_date        DateTime?       @updatedAt
+
+  plan          tbl_subscription_plan?    @relation(fields: [plan_id], references: [plan_id])
+  subscriptions tbl_user_subscription[]
+  transactions  tbl_payment_transaction[]
+
+  @@unique([platform, store_product_id])
+}
+
+model tbl_user_subscription {
+  subscription_id         BigInt             @id @default(autoincrement())
+  user_id                 BigInt
+  plan_id                 BigInt
+  product_id              BigInt
+  platform                BillingPlatform
+  /// Stable store reference: Google purchase token hash / Apple original transaction ID.
+  original_transaction_id String
+  status                  SubscriptionStatus
+  started_at              DateTime
+  expires_at              DateTime
+  will_renew              Boolean            @default(true)
+  grace_until             DateTime?
+  cancelled_at            DateTime?
+  last_verified_at        DateTime
+  /// Last time Gold monthly credits were granted for this subscription.
+  last_credit_grant_at    DateTime?
+  created_date            DateTime           @default(now())
+  updated_date            DateTime?          @updatedAt
+
+  user         tbl_user_master           @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  plan         tbl_subscription_plan     @relation(fields: [plan_id], references: [plan_id])
+  product      tbl_store_product         @relation(fields: [product_id], references: [product_id])
+  transactions tbl_payment_transaction[]
+
+  @@unique([platform, original_transaction_id])
+  @@index([user_id, status])
+  @@index([status, expires_at])
+}
+
+model tbl_payment_transaction {
+  transaction_id       BigInt            @id @default(autoincrement())
+  user_id              BigInt?
+  product_id           BigInt
+  subscription_id      BigInt?
+  platform             BillingPlatform
+  store_transaction_id String
+  /// purchase, renewal
+  kind                 String
+  amount_micros        BigInt?
+  currency             String?
+  status               TransactionStatus @default(completed)
+  purchased_at         DateTime
+  refunded_at          DateTime?
+  test_purchase        Boolean           @default(false)
+  created_date         DateTime          @default(now())
+  updated_date         DateTime?         @updatedAt
+
+  user         tbl_user_master?       @relation(fields: [user_id], references: [user_id], onDelete: SetNull)
+  product      tbl_store_product      @relation(fields: [product_id], references: [product_id])
+  subscription tbl_user_subscription? @relation(fields: [subscription_id], references: [subscription_id])
+  credits      tbl_user_credit[]
+  refunds      tbl_refund_request[]
+
+  @@unique([platform, store_transaction_id])
+  @@index([user_id, purchased_at])
+}
+
+/// Boost and Super Like credits (FR-MON-05). Each grant is a row; using one takes from the grant that
+/// expires first.
+model tbl_user_credit {
+  credit_id      BigInt     @id @default(autoincrement())
+  user_id        BigInt
+  credit_type    CreditType
+  /// purchase, monthly_grant
+  source         String
+  transaction_id BigInt?
+  quantity       Int
+  remaining      Int
+  expires_at     DateTime
+  revoked_at     DateTime?
+  created_date   DateTime   @default(now())
+  updated_date   DateTime?  @updatedAt
+
+  user        tbl_user_master          @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  transaction tbl_payment_transaction? @relation(fields: [transaction_id], references: [transaction_id])
+  boosts      tbl_user_boost[]
+
+  @@index([user_id, credit_type, expires_at])
+}
+
+/// A boost in use: the member is shown to more people until ends_at.
+model tbl_user_boost {
+  boost_id   BigInt   @id @default(autoincrement())
+  user_id    BigInt
+  credit_id  BigInt
+  started_at DateTime @default(now())
+  ends_at    DateTime
+
+  user   tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  credit tbl_user_credit @relation(fields: [credit_id], references: [credit_id])
+
+  @@index([ends_at])
+  @@index([user_id, ends_at])
+}
+
+/// Refund workflow: finance requests, a second person approves above the threshold (SRS §4 four-eyes).
+model tbl_refund_request {
+  refund_id      BigInt       @id @default(autoincrement())
+  transaction_id BigInt
+  requested_by   BigInt
+  reason         String
+  status         RefundStatus @default(pending)
+  decided_by     BigInt?
+  decided_at     DateTime?
+  decision_note  String?
+  created_date   DateTime     @default(now())
+  updated_date   DateTime?    @updatedAt
+
+  transaction tbl_payment_transaction @relation(fields: [transaction_id], references: [transaction_id])
+  requester   tbl_admin_user          @relation("refund_requester", fields: [requested_by], references: [admin_id])
+  decider     tbl_admin_user?         @relation("refund_decider", fields: [decided_by], references: [admin_id])
+
+  @@index([status, created_date])
+}

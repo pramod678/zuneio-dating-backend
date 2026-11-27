@@ -1,0 +1,448 @@
+import crypto from 'node:crypto';
+import { prisma, lockPair, canonicalPair } from '../../common/prisma.js';
+import { redis } from '../../common/redis.js';
+import { forbidden, notFound, tooMany } from '../../common/errors.js';
+import { consume } from '../../common/rateLimit.js';
+import { getSettings } from '../../common/settings.js';
+import { audit } from '../../common/audit.js';
+import { ageFromDob, dobRangeForAges } from '../profiles/profile.helpers.js';
+import { publicProfile, PUBLIC_PROFILE_INCLUDE } from '../profiles/profile.serializer.js';
+import { notify } from '../notifications/notifications.service.js';
+import { isGranted } from '../account/consents.service.js';
+import { accessFor, accessWhere, requireAccess, waitlistView } from '../growth/growth.service.js';
+import { boostedIds, consumeCredit, creditBalances, entitlementsFor, notHiddenByIncognito, requireFeature } from '../billing/billing.service.js';
+import { cellDistanceKm, coveringPrefixes, distanceBand } from './geo.js';
+
+const CANDIDATE_POOL = 300;
+const DAILY_EXPOSURE_CAP = 400;
+const MAX_REASONS = 3;
+// Shown when both members chose the same intent (it is on both profiles); "other" has none.
+const SAME_INTENT_REASON = {
+  dating: 'You’re both open to dating',
+  long_term: 'You both want something long-term',
+  friendship: 'You’re both looking for friendship',
+};
+
+/** Visible-now filter shared by feed and actions: eligible and not under time-bound enforcement. */
+export function visibleUserWhere(now = new Date()) {
+  return {
+    discovery_eligible: true,
+    is_deleted: false,
+    banned_at: null,
+    AND: [
+      { OR: [{ suspended_until: null }, { suspended_until: { lt: now } }] },
+      { OR: [{ restricted_until: null }, { restricted_until: { lt: now } }] },
+    ],
+  };
+}
+
+/** Every user the viewer must never see: blocks in either direction (FR-SAFE-02). */
+export async function blockedIdsFor(userId) {
+  const rows = await prisma.tbl_user_block.findMany({
+    where: { OR: [{ blocker_user_id: userId }, { blocked_user_id: userId }] },
+    select: { blocker_user_id: true, blocked_user_id: true },
+  });
+  return new Set(rows.map((r) => (r.blocker_user_id === userId ? r.blocked_user_id : r.blocker_user_id)));
+}
+
+export async function isBlockedEitherWay(a, b, db = prisma) {
+  const n = await db.tbl_user_block.count({
+    where: {
+      OR: [
+        { blocker_user_id: a, blocked_user_id: b },
+        { blocker_user_id: b, blocked_user_id: a },
+      ],
+    },
+  });
+  return n > 0;
+}
+
+function startOfUtcDay(now = new Date()) {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
+async function loadViewer(userId) {
+  return prisma.tbl_user_master.findUnique({
+    where: { user_id: userId },
+    include: {
+      profile: true,
+      preference: true,
+      location_cell: true,
+      interests: true,
+      prompt_answers: { where: { moderation_status: 'approved' }, select: { prompt_id: true } },
+    },
+  });
+}
+
+/**
+ * Hard filters (SRS §3.3) for profiles a viewer may see: visible now, inside the viewer's distance
+ * cells, and accepted by both members' age, gender and intent preferences (FR-DISC-01). The exact
+ * distance check (cellDistanceKm) and exclusions such as blocks and earlier actions are the caller's.
+ */
+export function candidateWhere(viewer, now = new Date(), { gated = false } = {}) {
+  const pref = viewer.preference;
+  const viewerAge = ageFromDob(viewer.profile.date_of_birth, now);
+  const { earliest, latest } = dobRangeForAges(pref.age_min, pref.age_max, now);
+  const prefixes = coveringPrefixes(viewer.location_cell.geohash, pref.distance_km);
+  return {
+    ...visibleUserWhere(now),
+    // City launch gating (FR-GRO-01): only members in open cities or with an invite.
+    // Incognito members (Gold) appear only to people they liked; gating adds open cities (FR-GRO-01).
+    AND: [...visibleUserWhere(now).AND, notHiddenByIncognito(viewer.user_id, now), ...(gated ? [accessWhere()] : [])],
+    location_cell: { is: { OR: prefixes.map((p) => ({ geohash: { startsWith: p } })) } },
+    profile: {
+      is: {
+        discovery_paused: false,
+        date_of_birth: { gte: earliest, lte: latest },
+        ...(pref.gender_preferences.length ? { gender: { in: pref.gender_preferences } } : {}),
+      },
+    },
+    // Mutual: the candidate's own preferences must accept the viewer too (FR-DISC-01).
+    preference: {
+      is: {
+        age_min: { lte: viewerAge },
+        age_max: { gte: viewerAge },
+        ...(pref.intent_preferences.length ? { intent: { in: pref.intent_preferences } } : {}),
+        AND: [
+          { OR: [{ gender_preferences: { isEmpty: true } }, { gender_preferences: { has: viewer.profile.gender } }] },
+          { OR: [{ intent_preferences: { isEmpty: true } }, { intent_preferences: { has: pref.intent } }] },
+        ],
+      },
+    },
+  };
+}
+
+/** Stable 0–99 bucket per member, so a member keeps one ranking variant while a rollout runs. */
+function rolloutBucket(userId, salt) {
+  return crypto.createHash('sha256').update(`${salt}:${userId}`).digest().readUInt16BE(0) % 100;
+}
+
+/**
+ * Response-rate signal: per member, the conversations of the last 30 days in which the other person
+ * wrote, and how many of those the member wrote in too. Only senders are counted; bodies stay sealed.
+ */
+export async function responseStats(userIds) {
+  if (!userIds.length) return new Map();
+  const rows = await prisma.$queryRaw`
+    SELECT x.user_id, count(*)::int AS received, (count(*) FILTER (WHERE x.replied))::int AS replied
+    FROM (
+      SELECT p.user_id, bool_or(m.sender_user_id = p.user_id) AS replied
+      FROM unnest(${userIds}::bigint[]) AS p(user_id)
+      JOIN tbl_match_master mm ON p.user_id IN (mm.user_low_id, mm.user_high_id)
+      JOIN tbl_conversation c ON c.match_id = mm.match_id
+      JOIN tbl_message m ON m.conversation_id = c.conversation_id
+      WHERE m.created_date > now() - interval '30 days' AND NOT m.is_deleted
+      GROUP BY p.user_id, c.conversation_id
+      HAVING bool_or(m.sender_user_id <> p.user_id)
+    ) x
+    GROUP BY x.user_id`;
+  return new Map(rows.map((r) => [r.user_id, { received: r.received, replied: r.replied }]));
+}
+
+/**
+ * Rules-based, explainable ranking (SRS §3.3 "Ranking approach").
+ * Hard filters run in SQL; soft signals order the eligible pool. Protected attributes
+ * (gender, age, religion, ...) are eligibility inputs only, never scoring signals.
+ * Reasons are facts from both profiles. Response rate and likes received stay silent:
+ * free members see only a count of their likes (SRS entitlement matrix).
+ */
+export function scoreCandidate(c, ctx) {
+  // Personalisation withdrawn (FR-ACC-04): recent activity only, no profile-based signals.
+  if (ctx.personalized === false) {
+    const idle = c.last_active_at ? (ctx.now - c.last_active_at) / 86_400_000 : 30;
+    const superLikedMe = ctx.superLikers.has(c.user_id);
+    const reasons = [...(superLikedMe ? ['They super liked you'] : []), ...(idle < 1 ? ['Active recently'] : [])];
+    return { score: -idle + (superLikedMe ? 4 : 0) + (ctx.boosted?.has(c.user_id) ? 5 : 0) + Math.random() * 0.5, reasons };
+  }
+  const shared = c.interests.filter((i) => ctx.interestIds.has(i.interest_id));
+  const daysIdle = c.last_active_at ? (ctx.now - c.last_active_at) / 86_400_000 : 30;
+  const superLiked = ctx.superLikers.has(c.user_id);
+  let score = shared.length * 3;
+  score += daysIdle < 1 ? 3 : daysIdle < 3 ? 2 : daysIdle < 7 ? 1 : 0;
+  if (c.profile.bio) score += 1;
+  if (c.prompt_answers.length > 0) score += 1;
+  if (c._count.media >= 2) score += 1;
+  if (superLiked) score += 4;
+
+  const reasons = [];
+  if (superLiked) reasons.push('They super liked you');
+  if (shared.length) {
+    const names = shared.slice(0, 2).map((i) => i.interest.name);
+    reasons.push(`You both like ${names.join(' and ')}`);
+  }
+
+  if (ctx.v2) {
+    const sharedPrompts = c.prompt_answers.filter((a) => ctx.promptIds.has(a.prompt_id));
+    const sameIntent = c.preference.intent === ctx.intent ? SAME_INTENT_REASON[ctx.intent] : undefined;
+    const replies = ctx.responses.get(c.user_id);
+    score += Math.min(sharedPrompts.length, 2) * 2;
+    if (sameIntent) score += 2;
+    if (replies && replies.received >= 3 && replies.replied / replies.received >= 0.6) score += 1.5;
+    if (ctx.likers.has(c.user_id)) score += 3;
+    if (sameIntent) reasons.push(sameIntent);
+    if (sharedPrompts.length) reasons.push(`You both answered “${sharedPrompts[0].prompt.prompt_text}”`);
+  }
+
+  if (daysIdle < 1) reasons.push('Active recently');
+  // A boost (FR-MON-05) moves a member up for its 30 minutes; the daily exposure cap still applies.
+  if (ctx.boosted?.has(c.user_id)) score += 5;
+  score += Math.random() * 0.5; // tie-breaker so equal profiles rotate
+  return { score, reasons: reasons.slice(0, MAX_REASONS) };
+}
+
+export async function getFeed(userId) {
+  const s = await getSettings();
+  const viewer = await loadViewer(userId);
+
+  if (viewer.profile.discovery_paused) return { state: 'paused', items: [] };
+  if (!viewer.location_cell) return { state: 'no_location', items: [] };
+  const access = await accessFor(userId);
+  if (!access.allowed) return { state: access.reason, items: [], waitlist: await waitlistView(userId, access) };
+  if (!viewer.discovery_eligible) return { state: 'awaiting_photo_review', items: [] };
+
+  // FR-DISC-15: per-user profile-fetch limit to resist scraping.
+  await consume(`disc:feed:${userId}`, s['discovery.profile_fetch_per_hour'], 3600, 'DISC_RATE_LIMITED', 'Take a short break and try again soon');
+
+  const now = new Date();
+  const pref = viewer.preference;
+  const passCutoff = new Date(now.getTime() - s['discovery.pass_cooldown_days'] * 86_400_000);
+
+  const [likes, passes, matches, blocked] = await Promise.all([
+    prisma.tbl_user_like.findMany({ where: { actor_user_id: userId }, select: { target_user_id: true } }),
+    prisma.tbl_user_pass_history.findMany({
+      where: { actor_user_id: userId, created_date: { gte: passCutoff } },
+      select: { target_user_id: true },
+    }),
+    prisma.tbl_match_master.findMany({
+      where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] },
+      select: { user_low_id: true, user_high_id: true },
+    }),
+    blockedIdsFor(userId),
+  ]);
+  const exclude = new Set([userId, ...blocked]);
+  likes.forEach((l) => exclude.add(l.target_user_id));
+  passes.forEach((p) => exclude.add(p.target_user_id));
+  matches.forEach((m) => exclude.add(m.user_low_id === userId ? m.user_high_id : m.user_low_id));
+
+  const candidates = await prisma.tbl_user_master.findMany({
+    where: { ...candidateWhere(viewer, now, { gated: access.gated }), user_id: { notIn: [...exclude] } },
+    include: {
+      profile: true,
+      preference: true,
+      location_cell: true,
+      interests: { include: { interest: true } },
+      prompt_answers: { where: { moderation_status: 'approved' }, select: { prompt_id: true, prompt: { select: { prompt_text: true } } } },
+      _count: { select: { media: { where: { is_deleted: false, moderation_status: 'approved' } } } },
+    },
+    orderBy: { last_active_at: { sort: 'desc', nulls: 'last' } },
+    take: CANDIDATE_POOL,
+  });
+
+  const dayKey = now.toISOString().slice(0, 10);
+  const inRange = candidates
+    .map((c) => ({ c, km: cellDistanceKm(viewer.location_cell.geohash, c.location_cell.geohash) }))
+    .filter(({ c, km }) => km <= Math.min(pref.distance_km, c.preference.distance_km));
+
+  // Fairness control: cap any single profile's daily exposure (SRS §3.3).
+  const exposure = inRange.length
+    ? await redis.mget(inRange.map(({ c }) => `exposure:${dayKey}:${c.user_id}`))
+    : [];
+  const pool = inRange.filter((_, i) => Number(exposure[i] ?? 0) < DAILY_EXPOSURE_CAP);
+
+  const ids = pool.map(({ c }) => c.user_id);
+  const personalized = await isGranted(userId, 'personalization');
+  const v2 = personalized && rolloutBucket(userId, 'ranking_v2') < s['discovery.ranking_v2_percent'];
+  const [incoming, responses, boosted] = await Promise.all([
+    ids.length
+      ? prisma.tbl_user_like.findMany({ where: { target_user_id: userId, actor_user_id: { in: ids } }, select: { actor_user_id: true, action_type: true } })
+      : [],
+    v2 ? responseStats(ids) : new Map(),
+    boostedIds(ids, now),
+  ]);
+  const ctx = {
+    now,
+    v2,
+    personalized,
+    intent: pref.intent,
+    interestIds: new Set(viewer.interests.map((i) => i.interest_id)),
+    promptIds: new Set(viewer.prompt_answers.map((a) => a.prompt_id)),
+    superLikers: new Set(incoming.filter((l) => l.action_type === 'super_like').map((l) => l.actor_user_id)),
+    likers: new Set(incoming.filter((l) => l.action_type === 'like').map((l) => l.actor_user_id)),
+    responses,
+    boosted,
+  };
+  const ranked = pool
+    .map((x) => ({ ...x, ...scoreCandidate(x.c, ctx) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, s['discovery.page_size']);
+
+  if (!ranked.length) return { state: 'end_of_feed', items: [] };
+
+  const pipeline = redis.pipeline();
+  for (const { c } of ranked) pipeline.incr(`exposure:${dayKey}:${c.user_id}`).expire(`exposure:${dayKey}:${c.user_id}`, 172_800);
+  await pipeline.exec();
+
+  const full = await prisma.tbl_user_master.findMany({
+    where: { user_id: { in: ranked.map((r) => r.c.user_id) } },
+    include: PUBLIC_PROFILE_INCLUDE,
+  });
+  const byId = new Map(full.map((u) => [u.user_id, u]));
+  return {
+    state: 'ok',
+    items: ranked.map((r) => ({
+      ...publicProfile(byId.get(r.c.user_id), { viewerInterestIds: ctx.interestIds, distanceBand: distanceBand(r.km) }),
+      whyYouSeeThis: r.reasons,
+    })),
+  };
+}
+
+/**
+ * Today's allowance from the member's plan (free tier without one), plus Super Like credits bought or
+ * granted. Super Likes paid for with a credit are recorded as a credit use, not against the allowance.
+ */
+async function quotaFor(userId) {
+  const since = startOfUtcDay();
+  const [e, likes, supers, credits] = await Promise.all([
+    entitlementsFor(userId),
+    prisma.tbl_user_like.count({ where: { actor_user_id: userId, created_date: { gte: since } } }),
+    prisma.tbl_user_like.count({ where: { actor_user_id: userId, action_type: 'super_like', created_date: { gte: since }, paid_with_credit: false } }),
+    creditBalances(userId),
+  ]);
+  const dailySuper = Math.max(0, e.limits.dailySuperLikes - supers);
+  return {
+    likesRemaining: Math.max(0, e.limits.dailyLikes - likes),
+    superLikesRemaining: dailySuper + credits.superLike,
+    dailySuperLikesRemaining: dailySuper,
+    superLikeCredits: credits.superLike,
+    boostCredits: credits.boost,
+    plan: e.plan.key,
+    resetsAt: new Date(since.getTime() + 86_400_000),
+  };
+}
+
+/**
+ * Like / pass / super like. Match creation runs in one transaction with a pair-level
+ * advisory lock, so simultaneous mutual likes produce exactly one match (QA §13.1).
+ */
+export async function act(viewerId, targetId, action) {
+  const s = await getSettings();
+  if (viewerId === targetId) throw notFound();
+
+  const viewer = await prisma.tbl_user_master.findUnique({ where: { user_id: viewerId } });
+  if (!viewer.discovery_eligible) throw forbidden('DISC_NOT_ELIGIBLE', 'Your profile needs an approved photo before you can like people');
+  await requireAccess(viewerId);
+
+  await consume(`disc:burst:${viewerId}`, s['likes.burst_per_minute'], 60, 'DISC_RATE_LIMITED', 'Slow down a little');
+
+  const target = await prisma.tbl_user_master.findFirst({ where: { user_id: targetId, ...visibleUserWhere() } });
+  if (!target || (await isBlockedEitherWay(viewerId, targetId))) throw notFound();
+
+  if (action === 'pass') {
+    await prisma.tbl_user_pass_history.upsert({
+      where: { actor_user_id_target_user_id: { actor_user_id: viewerId, target_user_id: targetId } },
+      create: { actor_user_id: viewerId, target_user_id: targetId },
+      update: { created_date: new Date() },
+    });
+    return { action, matched: false, quota: await quotaFor(viewerId) };
+  }
+
+  const quota = await quotaFor(viewerId);
+  if (quota.likesRemaining <= 0) {
+    throw tooMany('DISC_QUOTA_EXCEEDED', 'You have used all your likes for today', Math.ceil((quota.resetsAt - Date.now()) / 1000));
+  }
+  if (action === 'super_like' && quota.superLikesRemaining <= 0) {
+    throw tooMany('DISC_SUPERLIKE_QUOTA_EXCEEDED', 'No Super Likes left today', Math.ceil((quota.resetsAt - Date.now()) / 1000));
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    await lockPair(tx, viewerId, targetId);
+
+    const existing = await tx.tbl_user_like.findUnique({
+      where: { actor_user_id_target_user_id: { actor_user_id: viewerId, target_user_id: targetId } },
+    });
+    if (!existing) {
+      // Past today's allowance, a Super Like uses a credit (FR-MON-05).
+      let paid = false;
+      if (action === 'super_like' && quota.dailySuperLikesRemaining <= 0) {
+        if (!(await consumeCredit(tx, viewerId, 'super_like'))) throw tooMany('DISC_SUPERLIKE_QUOTA_EXCEEDED', 'No Super Likes left', Math.ceil((quota.resetsAt - Date.now()) / 1000));
+        paid = true;
+      }
+      await tx.tbl_user_like.create({ data: { actor_user_id: viewerId, target_user_id: targetId, action_type: action, paid_with_credit: paid } });
+    }
+
+    const reverse = await tx.tbl_user_like.findUnique({
+      where: { actor_user_id_target_user_id: { actor_user_id: targetId, target_user_id: viewerId } },
+    });
+    if (!reverse || (await isBlockedEitherWay(viewerId, targetId, tx))) return { matched: false, created: !existing };
+
+    const [low, high] = canonicalPair(viewerId, targetId);
+    const already = await tx.tbl_match_master.findUnique({ where: { user_low_id_user_high_id: { user_low_id: low, user_high_id: high } } });
+    if (already) return { matched: already.status === 'active', match: already, created: false };
+
+    const match = await tx.tbl_match_master.create({
+      data: { user_low_id: low, user_high_id: high, conversation: { create: {} } },
+      include: { conversation: true },
+    });
+    return { matched: true, match, created: true, newMatch: true };
+  });
+
+  if (result.created && action === 'super_like' && !result.matched) {
+    await notify(targetId, { category: 'like', title: 'Someone super liked you', body: 'Open Zuneio to see who.', deepLink: 'zuneio://discover' });
+  }
+  if (result.newMatch) {
+    for (const uid of [viewerId, targetId]) {
+      await notify(uid, { category: 'match', title: 'It’s a match!', body: 'You have a new match on Zuneio.', deepLink: `zuneio://matches/${result.match.match_id}` });
+    }
+    await audit({ actorType: 'user', actorId: viewerId, action: 'match.created', objectType: 'match', objectId: result.match.match_id });
+  }
+
+  return {
+    action,
+    matched: result.matched,
+    match: result.matched
+      ? { matchId: result.match.match_id.toString(), conversationId: result.match.conversation?.conversation_id?.toString() ?? null }
+      : null,
+    quota: await quotaFor(viewerId),
+  };
+}
+
+export async function likesReceivedCount(userId) {
+  const blocked = await blockedIdsFor(userId);
+  const matched = await prisma.tbl_match_master.findMany({
+    where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] },
+    select: { user_low_id: true, user_high_id: true },
+  });
+  const excluded = [...blocked, ...matched.map((m) => (m.user_low_id === userId ? m.user_high_id : m.user_low_id))];
+  return prisma.tbl_user_like.count({ where: { target_user_id: userId, actor_user_id: { notIn: excluded } } });
+}
+
+export { quotaFor };
+
+/** See who liked you (Premium and up): people who liked the member and are still visible to them. */
+export async function likesReceivedList(userId) {
+  await requireFeature(userId, 'seeWhoLiked', 'Seeing who liked you is part of Premium');
+  const blocked = await blockedIdsFor(userId);
+  const matched = await prisma.tbl_match_master.findMany({ where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] }, select: { user_low_id: true, user_high_id: true } });
+  const excluded = [...blocked, ...matched.map((m) => (m.user_low_id === userId ? m.user_high_id : m.user_low_id))];
+  const likes = await prisma.tbl_user_like.findMany({
+    where: { target_user_id: userId, actor_user_id: { notIn: excluded }, actor: visibleUserWhere() },
+    orderBy: { created_date: 'desc' },
+    take: 100,
+  });
+  const users = await prisma.tbl_user_master.findMany({ where: { user_id: { in: likes.map((l) => l.actor_user_id) } }, include: PUBLIC_PROFILE_INCLUDE });
+  const byId = new Map(users.map((u) => [u.user_id, u]));
+  return likes
+    .filter((l) => byId.has(l.actor_user_id))
+    .map((l) => ({ ...publicProfile(byId.get(l.actor_user_id), { distanceBand: null }), superLike: l.action_type === 'super_like', likedAt: l.created_date }));
+}
+
+/** Rewind (Premium and up): brings back the last person passed in the past day. */
+export async function rewindLastPass(userId) {
+  await requireFeature(userId, 'rewind', 'Rewind is part of Premium');
+  const last = await prisma.tbl_user_pass_history.findFirst({ where: { actor_user_id: userId, created_date: { gte: new Date(Date.now() - 86_400_000) } }, orderBy: { created_date: 'desc' } });
+  if (!last) throw notFound('DISC_NOTHING_TO_REWIND', 'There’s nobody to bring back');
+  await prisma.tbl_user_pass_history.delete({ where: { pass_id: last.pass_id } });
+  const u = await prisma.tbl_user_master.findFirst({ where: { user_id: last.target_user_id, ...visibleUserWhere() }, include: PUBLIC_PROFILE_INCLUDE });
+  if (!u || (await isBlockedEitherWay(userId, last.target_user_id))) throw notFound('DISC_NOTHING_TO_REWIND', 'There’s nobody to bring back');
+  return publicProfile(u, { distanceBand: null });
+}
