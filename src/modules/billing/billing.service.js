@@ -1,6 +1,6 @@
 import { prisma } from '../../common/prisma.js';
 import { logger } from '../../common/logger.js';
-import { badRequest, conflict, forbidden, notFound } from '../../common/errors.js';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../../common/errors.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { billingProvider } from '../../providers/index.js';
@@ -13,7 +13,45 @@ import { notify } from '../notifications/notifications.service.js';
  * as soon as they are recorded.
  */
 
-export const FEATURE_KEYS = ['seeWhoLiked', 'rewind', 'incognito', 'advancedFilters'];
+export const FEATURE_KEYS = [
+  'seeWhoLiked',
+  'rewind',
+  'incognito',
+  'advancedFilters',
+  // Calls and chat (FR-MSG-09/10/13/14/15): free by default, and administrators can move any of them to paid plans.
+  'voiceCalls',
+  'videoCalls',
+  'chatPhotos',
+  'voiceMessages',
+  'gifs',
+  'reactions',
+  'replies',
+  'readReceipts',
+];
+
+/** The plan row that sets what members without a subscription get. It has no store products. */
+export const FREE_PLAN_KEY = 'free';
+
+/** Used only if the Free plan row is missing: what was free before plans could control it. */
+export const FREE_DEFAULT_FEATURES = Object.freeze(
+  Object.fromEntries(FEATURE_KEYS.map((k) => [k, !['seeWhoLiked', 'rewind', 'incognito', 'advancedFilters'].includes(k)])),
+);
+
+/** Member-facing names, for upgrade messages. */
+export const FEATURE_NAMES = {
+  seeWhoLiked: 'Seeing who liked you',
+  rewind: 'Rewind',
+  incognito: 'Incognito',
+  advancedFilters: 'Advanced filters',
+  voiceCalls: 'Voice calls',
+  videoCalls: 'Video calls',
+  chatPhotos: 'Sending photos',
+  voiceMessages: 'Voice messages',
+  gifs: 'GIFs',
+  reactions: 'Reactions',
+  replies: 'Replies',
+  readReceipts: 'Read receipts',
+};
 const LIVE = ['active', 'grace_period'];
 const DAY = 86_400_000;
 
@@ -35,13 +73,25 @@ export function planEntitlements(raw = {}) {
 
 const liveWhere = (now) => ({ status: { in: LIVE }, OR: [{ expires_at: { gt: now } }, { grace_until: { gt: now } }] });
 
-/** Effective benefits now: the highest live plan, or the free tier. */
+/** The Free plan's features: what every member gets, with or without a subscription. */
+export async function freeFeatures(db = prisma) {
+  const row = await db.tbl_subscription_plan.findUnique({ where: { plan_key: FREE_PLAN_KEY }, select: { entitlements: true } });
+  if (!row) return { ...FREE_DEFAULT_FEATURES };
+  const e = planEntitlements(row.entitlements);
+  return Object.fromEntries(FEATURE_KEYS.map((k) => [k, e[k]]));
+}
+
+/**
+ * Effective benefits now: the highest live plan, or the free tier. A paid plan always includes
+ * everything the Free plan has, so moving a feature to paid plans never takes it from subscribers.
+ */
 export async function entitlementsFor(userId, now = new Date()) {
-  const [s, subs] = await Promise.all([
+  const [s, subs, free] = await Promise.all([
     getSettings(),
     prisma.tbl_user_subscription.findMany({ where: { user_id: userId, ...liveWhere(now) }, include: { plan: true }, orderBy: { expires_at: 'desc' } }),
+    freeFeatures(),
   ]);
-  const best = subs.sort((a, b) => b.plan.tier - a.plan.tier)[0];
+  const best = subs.filter((x) => x.plan.plan_key !== FREE_PLAN_KEY).sort((a, b) => b.plan.tier - a.plan.tier)[0];
   const e = planEntitlements(best?.plan.entitlements);
   return {
     plan: best ? { key: best.plan.plan_key, name: best.plan.name, tier: best.plan.tier } : { key: 'free', name: 'Free', tier: 0 },
@@ -50,7 +100,7 @@ export async function entitlementsFor(userId, now = new Date()) {
       dailySuperLikes: Math.max(e.dailySuperLikes ?? 0, s['likes.free_daily_super_likes']),
       monthlyBoosts: e.monthlyBoosts,
     },
-    features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, e[k]])),
+    features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, e[k] || free[k]])),
     subscription: best ? subscriptionView(best) : null,
   };
 }
@@ -74,8 +124,12 @@ export async function hasFeature(userId, feature) {
   return (await entitlementsFor(userId)).features[feature] === true;
 }
 
+/** 403 BILLING_UPGRADE_REQUIRED unless the member's plan (or the Free plan) includes the feature. */
 export async function requireFeature(userId, feature, message) {
-  if (!(await hasFeature(userId, feature))) throw forbidden('BILLING_UPGRADE_REQUIRED', message);
+  if (!(await hasFeature(userId, feature))) {
+    // `details.feature` tells the app which feature to offer an upgrade for.
+    throw new AppError(403, 'BILLING_UPGRADE_REQUIRED', message ?? `${FEATURE_NAMES[feature] ?? 'This feature'}: included with our paid plans. Upgrade to unlock it.`, { feature });
+  }
 }
 
 // ─────────────────────────────────────────────── Credits (FR-MON-05)
@@ -139,6 +193,8 @@ export async function memberCatalogue(platform) {
   return {
     // The store shows the real price, renewal terms and trial before purchase (SRS §3.7).
     pricesFromStore: true,
+    // Plan cards list what a plan adds on top of these.
+    free: { features: await freeFeatures() },
     plans: plans
       .filter((p) => p.products.length)
       .map((p) => ({

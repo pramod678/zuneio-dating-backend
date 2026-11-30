@@ -14,6 +14,8 @@ import { restrictionOf, verifyMemberToken } from '../middleware/auth.js';
  *   message:delivered  { conversationId, messageIds, deliveredAt }
  *   message:read       { conversationId, upToMessageId, readAt }
  *   conversation:closed { conversationId }
+ *   call:incoming / call:ringing / call:accepted / call:answered_elsewhere / call:ended / call:signal
+ *                      see modules/calls/calls.service.js
  *
  * Rooms: user:<id> (every device of a member) and session:<id> (one device), so logout and
  * remote sign-out can drop exactly the affected connections on every API instance.
@@ -79,6 +81,16 @@ export function deliverToUser(userId, event, payload, timeoutMs = 2000) {
       .timeout(timeoutMs)
       .emit(event, payload, (err, responses) => resolve(responses?.length ?? 0));
   });
+}
+
+/** Event to one signed-in device (call signalling goes only to the device on the call). */
+export function emitToSession(sessionId, event, payload) {
+  io?.to(`session:${sessionId}`).emit(event, payload);
+}
+
+/** Event to every device of a member except one (e.g. "answered on another device"). */
+export function emitToUserExcept(userId, sessionId, event, payload) {
+  io?.to(`user:${userId}`).except(`session:${sessionId}`).emit(event, payload);
 }
 
 export function disconnectSession(sessionId) {

@@ -7,7 +7,7 @@ import { blockUser, createReport, safetyStatus, unblockUser } from './safety.ser
 
 const reportBody = z.object({
   reportedUserId: idParam,
-  contentType: z.enum(['profile', 'photo', 'prompt', 'message']),
+  contentType: z.enum(['profile', 'photo', 'prompt', 'message', 'call']),
   contentRef: z.string().max(64).optional(),
   reasonCode: z.string().max(64),
   details: z.string().trim().max(1000).optional(),

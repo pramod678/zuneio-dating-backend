@@ -4,6 +4,7 @@ import { audit } from '../../common/audit.js';
 import { notify } from '../notifications/notifications.service.js';
 import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { disconnectUser } from '../../realtime/socket.js';
+import { endCallsForUser } from '../calls/calls.service.js';
 
 const TIMED = new Set(['temporary_restriction', 'suspension']);
 
@@ -131,6 +132,7 @@ export async function issueEnforcement({ admin, permissions, userId, actionType,
     await recomputeEligibility(userId);
     await notifyMember(action);
     if (actionType === 'suspension') disconnectUser(userId);
+    if (['temporary_restriction', 'suspension', 'permanent_ban'].includes(actionType)) await endCallsForUser(userId, 'restricted');
   }
   return action;
 }
@@ -179,6 +181,7 @@ export async function decideBan({ admin, actionId, approve, notes, req }) {
   if (approve) {
     await recomputeEligibility(action.user_id);
     disconnectUser(action.user_id);
+    await endCallsForUser(action.user_id, 'restricted');
   }
   return updated;
 }

@@ -38,6 +38,13 @@ authRouter.post('/otp/verify', async (req, res) => {
   ok(res, await auth.verifyOtp({ ...body, ip: req.ip }));
 });
 
+// Google / Apple: `credential` is the ID token from the native sign-in sheet. Answers like /otp/verify.
+const socialBody = z.object({ provider: z.enum(['google', 'apple']), credential: z.string().min(20).max(8192), device });
+authRouter.post('/social', async (req, res) => {
+  const body = parse(socialBody, req.body);
+  ok(res, await auth.socialSignIn({ ...body, ip: req.ip }));
+});
+
 authRouter.post('/register', async (req, res) => {
   const body = parse(registerBody, req.body);
   ok(res, await auth.register({ ...body, ip: req.ip, userAgent: req.get('user-agent') }), 201);

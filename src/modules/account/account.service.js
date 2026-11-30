@@ -9,6 +9,7 @@ import { enqueue } from '../../jobs/queue.js';
 import { disconnectSession } from '../../realtime/socket.js';
 import { announceClosed } from '../chat/chat.events.js';
 import { decryptBody } from '../chat/message.codec.js';
+import { callsForExport, endCallsForUser } from '../calls/calls.service.js';
 import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { ownLifestyle } from '../masters/lookups.service.js';
 import { notify } from '../notifications/notifications.service.js';
@@ -45,6 +46,7 @@ const confirmIdentity = (user, code) => consumeOtp({ ...ownIdentifier(user), cod
 export async function deactivate(user, req) {
   if (user.account_status !== 'active') throw conflict('ACCOUNT_NOT_ACTIVE', 'Only an active account can be deactivated');
   await prisma.tbl_user_master.update({ where: { user_id: user.user_id }, data: { account_status: 'deactivated', discovery_eligible: false } });
+  await endCallsForUser(user.user_id, 'closed');
   await audit({ actorType: 'user', actorId: user.user_id, action: 'user.deactivated', req });
 }
 
@@ -99,6 +101,7 @@ export async function requestDeletion(user, { code, reason }, req) {
     return r;
   });
   others.forEach((o) => disconnectSession(o.session_id));
+  await endCallsForUser(user.user_id, 'closed');
   await notify(user.user_id, {
     category: 'account',
     title: 'Account deletion scheduled',
@@ -144,11 +147,12 @@ export async function completeDeletion(requestId) {
       const { user_id: uid } = await tx.tbl_user_deletion_request.findUnique({ where: { request_id: requestId } });
       const user = await tx.tbl_user_master.findUnique({ where: { user_id: uid } });
 
-      const [media, exports, selfies, matches] = await Promise.all([
+      const [media, exports, selfies, matches, chatFiles] = await Promise.all([
         tx.tbl_profile_media.findMany({ where: { user_id: uid }, select: { quarantine_key: true, public_key: true } }),
         tx.tbl_data_export.findMany({ where: { user_id: uid, storage_key: { not: null } }, select: { storage_key: true } }),
         tx.tbl_user_verification.findMany({ where: { user_id: uid, selfie_key: { not: null } }, select: { selfie_key: true } }),
         tx.tbl_match_master.findMany({ where: { status: 'active', OR: [{ user_low_id: uid }, { user_high_id: uid }] }, select: { match_id: true } }),
+        tx.tbl_message_attachment.findMany({ where: { uploader_user_id: uid }, select: { quarantine_key: true, storage_key: true } }),
       ]);
       const matchIds = matches.map((m) => m.match_id);
       await tx.tbl_match_master.updateMany({ where: { match_id: { in: matchIds } }, data: { status: 'unmatched', unmatched_at: now, unmatched_by: uid } });
@@ -156,6 +160,11 @@ export async function completeDeletion(requestId) {
 
       const mine = { user_id: uid };
       await tx.tbl_message.deleteMany({ where: { sender_user_id: uid } });
+      // Photos and voice notes they sent (copies attached to reports stay as evidence), and their reactions.
+      await tx.tbl_message_attachment.deleteMany({ where: { uploader_user_id: uid } });
+      await tx.tbl_message_reaction.deleteMany({ where: mine });
+      // Call records name both members; the other member's chat keeps a plain "Voice call" entry.
+      await tx.tbl_call.deleteMany({ where: { OR: [{ caller_user_id: uid }, { callee_user_id: uid }] } });
       await tx.tbl_profile_media.deleteMany({ where: mine });
       await tx.tbl_user_interest.deleteMany({ where: mine });
       await tx.tbl_user_prompt_answer.deleteMany({ where: mine });
@@ -198,7 +207,7 @@ export async function completeDeletion(requestId) {
         data: { phone_e164: null, email: null, account_status: 'deleted', is_deleted: true, discovery_eligible: false, photo_verified_at: null, deleted_by: uid, last_active_at: null },
       });
       await audit({ actorType: 'system', action: 'user.deleted', objectType: 'user', objectId: uid, metadata: { requestId: requestId.toString() } }, tx);
-      return { uid, matchIds, keys: [...media.flatMap((m) => [m.quarantine_key, m.public_key]), ...exports.map((e) => e.storage_key), ...selfies.flatMap((v) => [v.selfie_key, `${v.selfie_key}.jpg`])].filter(Boolean) };
+      return { uid, matchIds, keys: [...media.flatMap((m) => [m.quarantine_key, m.public_key]), ...chatFiles.flatMap((f) => [f.quarantine_key, f.storage_key]), ...exports.map((e) => e.storage_key), ...selfies.flatMap((v) => [v.selfie_key, `${v.selfie_key}.jpg`])].filter(Boolean) };
     },
     { timeout: 30_000 },
   );
@@ -338,7 +347,8 @@ export async function collectPersonalData(userId) {
     include: { conversation: true },
     orderBy: { match_id: 'asc' },
   });
-  const sent = await prisma.tbl_message.findMany({ where: { sender_user_id: userId, is_deleted: false }, orderBy: { message_id: 'asc' } });
+  const sent = await prisma.tbl_message.findMany({ where: { sender_user_id: userId, is_deleted: false, call_id: null }, orderBy: { message_id: 'asc' } });
+  const calls = await callsForExport(userId);
   const other = (m) => (m.user_low_id === userId ? m.user_high_id : m.user_low_id);
   const p = u.profile;
 
@@ -394,7 +404,10 @@ export async function collectPersonalData(userId) {
     likesSent: u.likes_sent.map((l) => ({ memberId: l.target_user_id.toString(), type: l.action_type, at: l.created_date })),
     passes: u.passes_sent.map((x) => ({ memberId: x.target_user_id.toString(), at: x.created_date })),
     matches: matches.map((m) => ({ matchId: m.match_id.toString(), memberId: other(m).toString(), status: m.status, matchedAt: m.matched_at, endedAt: m.unmatched_at })),
-    messagesSent: sent.map((m) => ({ conversationId: m.conversation_id.toString(), sentAt: m.created_date, text: decryptBody(m) })),
+    // Photos and voice notes are listed by kind; their files can be saved from the chat.
+    messagesSent: sent.map((m) => ({ conversationId: m.conversation_id.toString(), sentAt: m.created_date, kind: m.kind, text: decryptBody(m) || null, ...(m.gif ? { gif: m.gif.url } : {}) })),
+    // Who called whom, when and for how long. Calls themselves are never recorded.
+    calls,
     blocked: u.blocks_made.map((b) => ({ memberId: b.blocked_user_id.toString(), at: b.created_date })),
     reportsMade: u.reports_made.map((r) => ({ reference: r.reference_code, memberId: r.reported_user_id.toString(), reason: r.reason_code, details: r.details, at: r.created_date })),
     enforcement: u.enforcement_actions

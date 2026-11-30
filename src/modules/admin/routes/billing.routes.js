@@ -3,11 +3,11 @@ import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
 import { cursorQuery, idParam, pageOf, parse } from '../../../common/validate.js';
-import { conflict, notFound } from '../../../common/errors.js';
+import { badRequest, conflict, notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { getSettings } from '../../../common/settings.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
-import { creditBalances, decideRefund, entitlementsFor, FEATURE_KEYS, planEntitlements, reconcileSubscriptions, requestRefund, subscriptionView } from '../../billing/billing.service.js';
+import { creditBalances, decideRefund, entitlementsFor, FEATURE_KEYS, FREE_PLAN_KEY, planEntitlements, reconcileSubscriptions, requestRefund, subscriptionView } from '../../billing/billing.service.js';
 
 /**
  * Plans and store products (billing.manage, FR-MON-01) and the finance console (finance.view,
@@ -28,6 +28,8 @@ function planView(p) {
     description: p.description,
     tier: p.tier,
     benefits: planEntitlements(p.entitlements),
+    // The Free plan sets what members without a subscription get; it has no store products.
+    isFree: p.plan_key === FREE_PLAN_KEY,
     order: p.display_order,
     active: p.is_activated,
     products: (p.products ?? []).map(productView),
@@ -85,7 +87,7 @@ billingAdminRouter.get('/billing/plans', canConfigure, async (req, res) => {
 
 billingAdminRouter.post('/billing/plans', canConfigure, async (req, res) => {
   const b = parse(z.object({ key: z.string().regex(/^[a-z][a-z0-9_]{1,30}$/), name: z.string().trim().min(2).max(60), description: z.string().max(300).optional(), tier: z.number().int().min(1).max(10), benefits }), req.body);
-  if (await prisma.tbl_subscription_plan.findUnique({ where: { plan_key: b.key } })) throw conflict('BILLING_PLAN_EXISTS', 'A plan with this key exists');
+  if (b.key === FREE_PLAN_KEY || (await prisma.tbl_subscription_plan.findUnique({ where: { plan_key: b.key } }))) throw conflict('BILLING_PLAN_EXISTS', 'A plan with this key exists');
   const p = await prisma.tbl_subscription_plan.create({ data: { plan_key: b.key, name: b.name, description: b.description, tier: b.tier, entitlements: b.benefits, created_by: req.admin.admin_id } });
   await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: 'billing.plan_created', objectType: 'plan', objectId: p.plan_id, metadata: { key: b.key }, req });
   ok(res, planView(p), 201);
@@ -96,6 +98,11 @@ billingAdminRouter.patch('/billing/plans/:id', canConfigure, async (req, res) =>
   const b = parse(z.object({ name: z.string().trim().min(2).max(60).optional(), description: z.string().max(300).nullable().optional(), tier: z.number().int().min(1).max(10).optional(), benefits: benefits.optional(), order: z.number().int().optional(), active: z.boolean().optional() }), req.body);
   const before = await prisma.tbl_subscription_plan.findUnique({ where: { plan_id: id } });
   if (!before) throw notFound();
+  if (before.plan_key === FREE_PLAN_KEY) {
+    // Free members' likes and Super Likes are set under Settings; the Free plan only switches features.
+    if (b.tier !== undefined || b.active === false) throw badRequest('BILLING_FREE_PLAN', 'The Free plan always applies and has no tier');
+    if (b.benefits) b.benefits = Object.fromEntries(Object.entries(b.benefits).filter(([k]) => FEATURE_KEYS.includes(k)));
+  }
   const p = await prisma.tbl_subscription_plan.update({
     where: { plan_id: id },
     data: { name: b.name, description: b.description, tier: b.tier, entitlements: b.benefits ? { ...planEntitlements(before.entitlements), ...b.benefits } : undefined, display_order: b.order, is_activated: b.active, updated_by: req.admin.admin_id },
@@ -113,6 +120,11 @@ billingAdminRouter.post('/billing/products', canConfigure, async (req, res) => {
     ]),
     req.body,
   );
+  if (b.kind === 'subscription') {
+    const plan = await prisma.tbl_subscription_plan.findUnique({ where: { plan_id: b.planId } });
+    if (!plan) throw notFound();
+    if (plan.plan_key === FREE_PLAN_KEY) throw badRequest('BILLING_FREE_PLAN', 'The Free plan can’t be sold');
+  }
   if (await prisma.tbl_store_product.findUnique({ where: { platform_store_product_id: { platform: b.platform, store_product_id: b.storeProductId } } })) {
     throw conflict('BILLING_PRODUCT_EXISTS', 'This store product is already mapped');
   }

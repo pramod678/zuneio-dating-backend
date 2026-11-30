@@ -12,13 +12,16 @@ import { matchesRouter, usersRouter } from '../modules/matches/matches.routes.js
 import { safetyRouter } from '../modules/safety/safety.routes.js';
 import { deviceTokenRouter, notificationsRouter } from '../modules/notifications/notifications.routes.js';
 import { appealsRouter } from '../modules/appeals/appeals.routes.js';
-import { conversationsRouter, icebreakersRouter } from '../modules/chat/chat.routes.js';
+import { conversationsRouter, gifsRouter, icebreakersRouter } from '../modules/chat/chat.routes.js';
+import { gifsAvailable } from '../modules/chat/chat.media.js';
 import { accountRouter } from '../modules/account/account.routes.js';
 import { helpRouter, supportRouter } from '../modules/support/support.routes.js';
 import { supportMeta } from '../modules/support/support.service.js';
 import { growthRouter, publicCities } from '../modules/growth/growth.routes.js';
 import { verificationRouter } from '../modules/verification/verification.routes.js';
 import { billingRouter, storeWebhook } from '../modules/billing/billing.routes.js';
+import { callsRouter } from '../modules/calls/calls.routes.js';
+import { callsAvailable } from '../modules/calls/calls.service.js';
 
 export const apiRouter = Router();
 
@@ -30,6 +33,7 @@ apiRouter.get('/config', async (req, res) => {
     minAppVersion: env.MIN_APP_VERSION,
     termsVersion: env.TERMS_VERSION,
     privacyVersion: env.PRIVACY_VERSION,
+    legal: { termsUrl: env.TERMS_URL, privacyUrl: env.PRIVACY_URL, guidelinesUrl: env.GUIDELINES_URL },
     emergencyNumber: '112',
     limits: {
       minApprovedPhotos: s['discovery.min_approved_photos'],
@@ -37,11 +41,13 @@ apiRouter.get('/config', async (req, res) => {
       maxMediaBytes: s['media.max_bytes'],
       otpResendSeconds: s['otp.resend_cooldown_seconds'],
       maxMessageLength: s['messages.max_length'],
+      voiceMaxSeconds: s['messages.voice_max_seconds'],
+      mediaAfterReply: Boolean(s['messages.media_after_reply']),
       passCooldownDays: s['discovery.pass_cooldown_days'],
     },
     realtimePath: '/realtime',
     grievanceOfficer: supportMeta().grievanceOfficer,
-    features: Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])),
+    features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), calls: callsAvailable(s), gifs: await gifsAvailable() },
   });
 });
 
@@ -73,5 +79,7 @@ apiRouter.use('/discovery', requireActiveMember, discoveryRouter);
 apiRouter.use('/matches', requireActiveMember, matchesRouter);
 apiRouter.use('/users', requireActiveMember, usersRouter);
 apiRouter.use('/conversations', requireActiveMember, conversationsRouter);
+apiRouter.use('/calls', notSuspended, callsRouter);
 apiRouter.use('/icebreakers', requireActiveMember, icebreakersRouter);
+apiRouter.use('/gifs', requireActiveMember, gifsRouter);
 apiRouter.use('/growth', requireActiveMember, growthRouter);

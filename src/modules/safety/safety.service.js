@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { prisma, canonicalPair } from '../../common/prisma.js';
+import { storage } from '../../providers/index.js';
 import { badRequest, notFound } from '../../common/errors.js';
 import { referenceCode, sealText } from '../../common/crypto.js';
 import { consume } from '../../common/rateLimit.js';
@@ -8,6 +10,7 @@ import { restrictionOf } from '../../middleware/auth.js';
 import { appealEligibility, memberAppealView } from '../appeals/appeals.service.js';
 import { decryptBody } from '../chat/message.codec.js';
 import { announceClosed } from '../chat/chat.events.js';
+import { callEvidence } from '../calls/calls.service.js';
 
 /** Proposed review targets per priority (SRS §3.5 "Suggested moderation service levels"). */
 const SLA_HOURS = { 0: 0, 1: 4, 2: 24, 3: 72 };
@@ -64,20 +67,50 @@ async function messageEvidence(reporterId, reportedId, messageRef) {
       sender_user_id: reportedId,
       conversation: { match: { OR: [{ user_low_id: reporterId }, { user_high_id: reporterId }] } },
     },
+    include: { attachment: true },
   });
   if (!message) throw notFound();
   const earlier = await prisma.tbl_message.findMany({
     where: { conversation_id: message.conversation_id, message_id: { lt: message.message_id } },
     orderBy: { message_id: 'desc' },
     take: 4,
+    include: { attachment: true },
   });
+  // A reported photo or voice note is copied for moderators, so it survives the sender deleting it.
+  const media = await evidenceMedia(message.attachment);
   return [...earlier.reverse(), message].map((m) => ({
     messageId: m.message_id.toString(),
     from: m.sender_user_id === reportedId ? 'reported' : 'reporter',
     reported: m.message_id === message.message_id,
     sentAt: m.created_date.toISOString(),
-    text: decryptBody(m),
+    text: evidenceText(m),
+    ...(m.message_id === message.message_id && media ? { media } : {}),
   }));
+}
+
+function evidenceText(m) {
+  const text = decryptBody(m) || null;
+  switch (m.kind) {
+    case 'photo':
+      return text ? `[Photo] ${text}` : '[Photo]';
+    case 'voice':
+      return '[Voice message]';
+    case 'gif':
+      return `[GIF] ${m.gif?.title || m.gif?.id || ''}`.trim();
+    default:
+      return text;
+  }
+}
+
+async function evidenceMedia(att) {
+  if (!att?.storage_key || att.status !== 'ready') return null;
+  const key = `evidence/${crypto.randomUUID()}${att.kind === 'photo' ? '.jpg' : '.m4a'}`;
+  try {
+    await storage.write(key, await storage.read(att.storage_key));
+  } catch {
+    return null;
+  }
+  return { kind: att.kind, key, mimeType: att.mime_type };
 }
 
 /**
@@ -101,7 +134,12 @@ export async function createReport(reporterId, input, idempotencyKey) {
   if (!reason) throw badRequest('SAFE_INVALID_REASON', 'Choose a reason for your report');
   const target = await prisma.tbl_user_master.findUnique({ where: { user_id: reportedId }, select: { user_id: true } });
   if (!target) throw notFound();
-  const evidence = input.contentType === 'message' ? await messageEvidence(reporterId, reportedId, input.contentRef) : null;
+  const evidence =
+    input.contentType === 'message'
+      ? await messageEvidence(reporterId, reportedId, input.contentRef)
+      : input.contentType === 'call'
+        ? await callEvidence(reporterId, reportedId, input.contentRef)
+        : null;
 
   const duplicate = await prisma.tbl_user_report.findFirst({
     where: { reporter_user_id: reporterId, reported_user_id: reportedId, case: { status: { in: OPEN_CASE_STATUSES } } },

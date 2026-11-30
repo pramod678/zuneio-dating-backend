@@ -11,6 +11,7 @@ import { logger } from '../../common/logger.js';
 import { otpProvider } from '../../providers/index.js';
 import { ageFromDob } from '../profiles/profile.helpers.js';
 import { disconnectSession, disconnectUser } from '../../realtime/socket.js';
+import { verifyProviderToken } from './auth.social.js';
 
 // ─────────────────────────────────────────────────────────── Identifiers
 
@@ -112,11 +113,26 @@ export async function consumeOtp({ channel, identifier, code }) {
 export async function verifyOtp({ channel, identifier: raw, code, device, ip }) {
   const identifier = normalizeIdentifier(channel, raw);
   await consumeOtp({ channel, identifier, code });
+  return signInVerified({ channel, identifier, device, ip, method: channel });
+}
 
+/**
+ * Google / Apple sign-in: the provider-verified email stands in for a confirmed email OTP, so the same
+ * account is reached either way and new members still go through registration (18+ gate, consent).
+ */
+export async function socialSignIn({ provider, credential, device, ip }) {
+  const s = await getSettings();
+  await consume(`social:ip:${ip}`, s['otp.per_ip_per_hour'], 3600, 'AUTH_RATE_LIMITED', 'Too many sign-in attempts. Try again later.');
+  const identifier = normalizeIdentifier('email', await verifyProviderToken(provider, credential));
+  return signInVerified({ channel: 'email', identifier, device, ip, method: provider });
+}
+
+/** Signs in the member who owns a just-verified identifier, or hands back a registration token for a new one. */
+async function signInVerified({ channel, identifier, device, ip, method }) {
   const user = await prisma.tbl_user_master.findUnique({ where: { [identifierField(channel)]: identifier } });
   if (user && !user.is_deleted && user.account_status !== 'deleted') {
     const tokens = await issueSession(user.user_id, device, ip);
-    await audit({ actorType: 'user', actorId: user.user_id, action: 'auth.sign_in', metadata: { channel } });
+    await audit({ actorType: 'user', actorId: user.user_id, action: 'auth.sign_in', metadata: { channel, method } });
     return { registrationRequired: false, ...tokens };
   }
 

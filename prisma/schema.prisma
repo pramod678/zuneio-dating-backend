@@ -112,6 +112,7 @@ enum ReportContentType {
   photo
   prompt
   message
+  call
 }
 
 enum CaseType {
@@ -194,6 +195,39 @@ enum InviteKind {
   member
 }
 
+enum MessageKind {
+  text
+  photo
+  gif
+  voice
+}
+
+enum AttachmentKind {
+  photo
+  voice
+}
+
+enum AttachmentStatus {
+  pending_upload
+  ready
+  rejected
+}
+
+enum CallMedia {
+  audio
+  video
+}
+
+/// ringing → active → ended, or ringing → declined | missed | cancelled.
+enum CallStatus {
+  ringing
+  active
+  ended
+  declined
+  missed
+  cancelled
+}
+
 enum TicketStatus {
   open
   in_progress
@@ -265,6 +299,10 @@ model tbl_user_master {
   transactions        tbl_payment_transaction[]
   credits             tbl_user_credit[]
   boosts              tbl_user_boost[]
+  attachments         tbl_message_attachment[]
+  reactions           tbl_message_reaction[]
+  calls_made          tbl_call[]                   @relation("call_caller")
+  calls_received      tbl_call[]                   @relation("call_callee")
 
   @@index([account_status, discovery_eligible])
 }
@@ -584,7 +622,9 @@ model tbl_conversation {
   closed_at       DateTime?
 
   match    tbl_match_master @relation(fields: [match_id], references: [match_id], onDelete: Cascade)
-  messages tbl_message[]
+  messages    tbl_message[]
+  calls       tbl_call[]
+  attachments tbl_message_attachment[]
 }
 
 /// One-to-one chat message (FR-MSG-01..07). The body is AES-256-GCM encrypted at rest
@@ -602,12 +642,103 @@ model tbl_message {
   read_at           DateTime?
   created_date      DateTime  @default(now())
   is_deleted        Boolean   @default(false)
+  /// Set on the chat entry that records a finished call ("Missed video call", "Voice call · 3:12").
+  call_id           BigInt?   @unique
+  /// text, or a photo / voice note (see tbl_message_attachment) or GIF; body_enc then holds the caption, if any.
+  kind              MessageKind @default(text)
+  /// GIF details checked with the provider at send time: { provider, id, title, url, stillUrl, width, height }.
+  gif               Json?
+  /// FR-MSG-10: the message this one replies to, in the same conversation.
+  reply_to_id       BigInt?
 
-  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
-  sender       tbl_user_master  @relation(fields: [sender_user_id], references: [user_id], onDelete: Cascade)
+  conversation tbl_conversation        @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  sender       tbl_user_master         @relation(fields: [sender_user_id], references: [user_id], onDelete: Cascade)
+  call         tbl_call?               @relation(fields: [call_id], references: [call_id], onDelete: SetNull)
+  reply_to     tbl_message?            @relation("message_reply", fields: [reply_to_id], references: [message_id], onDelete: SetNull)
+  replies      tbl_message[]           @relation("message_reply")
+  attachment   tbl_message_attachment?
+  reactions    tbl_message_reaction[]
 
   @@unique([sender_user_id, client_message_id])
   @@index([conversation_id, message_id])
+}
+
+/// A photo or voice note sent in a chat (FR-MSG-13/14). Uploaded to a private quarantine key, then
+/// checked and re-encoded when sent: photos are decoded and re-saved without metadata and scanned
+/// (anything the scanner doesn't clear arrives blurred for the receiver, FR-SAFE-14); voice notes are
+/// checked to be AAC audio. Served only through short-lived signed URLs to the two members.
+model tbl_message_attachment {
+  attachment_id    BigInt           @id @default(autoincrement())
+  conversation_id  BigInt
+  uploader_user_id BigInt
+  message_id       BigInt?          @unique
+  kind             AttachmentKind
+  status           AttachmentStatus @default(pending_upload)
+  quarantine_key   String           @unique
+  storage_key      String?          @unique
+  mime_type        String
+  size_bytes       Int
+  width            Int?
+  height           Int?
+  duration_ms      Int?
+  /// Voice notes: up to 64 loudness samples (0–100) for the waveform.
+  waveform         Int[]            @default([])
+  /// clear | flagged (blurred for the receiver until they choose to view it) | rejected
+  safety_check     String?
+  created_date     DateTime         @default(now())
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  uploader     tbl_user_master  @relation(fields: [uploader_user_id], references: [user_id], onDelete: Cascade)
+  message      tbl_message?     @relation(fields: [message_id], references: [message_id], onDelete: SetNull)
+
+  @@index([uploader_user_id, created_date])
+}
+
+/// FR-MSG-10: one emoji reaction per member per message, from a fixed set.
+model tbl_message_reaction {
+  message_id   BigInt
+  user_id      BigInt
+  emoji        String
+  created_date DateTime @default(now())
+
+  message tbl_message     @relation(fields: [message_id], references: [message_id], onDelete: Cascade)
+  user    tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([message_id, user_id])
+}
+
+/// In-app voice and video call between two matched members (FR-MSG-15). Media flows over WebRTC
+/// through the TURN relay, so neither member learns the other's IP address or phone number; the
+/// API only places the call, relays signalling between the two devices and records the outcome.
+/// Nothing said or shown on a call is recorded.
+model tbl_call {
+  call_id           BigInt     @id @default(autoincrement())
+  conversation_id   BigInt
+  caller_user_id    BigInt
+  callee_user_id    BigInt
+  media             CallMedia
+  status            CallStatus @default(ringing)
+  /// The device that placed the call and the one that answered: signalling goes to these only.
+  caller_session_id BigInt
+  callee_session_id BigInt?
+  /// Last sign of life from each device; a call nobody hears from is ended as connection_lost.
+  caller_seen_at    DateTime   @default(now())
+  callee_seen_at    DateTime?
+  answered_at       DateTime?
+  ended_at          DateTime?
+  ended_by          BigInt?
+  /// hangup | declined | no_answer | cancelled | connection_lost | failed | closed | restricted
+  end_reason        String?
+  created_date      DateTime   @default(now())
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  caller       tbl_user_master  @relation("call_caller", fields: [caller_user_id], references: [user_id], onDelete: Cascade)
+  callee       tbl_user_master  @relation("call_callee", fields: [callee_user_id], references: [user_id], onDelete: Cascade)
+  message      tbl_message?
+
+  @@index([caller_user_id, status])
+  @@index([callee_user_id, status])
+  @@index([conversation_id, call_id])
 }
 
 /// Optional, editable conversation starters (FR-MSG-08). "{interest}" becomes a shared

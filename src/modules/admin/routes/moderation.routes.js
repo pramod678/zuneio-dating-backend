@@ -98,7 +98,11 @@ moderationRouter.get('/moderation/cases/:id', requirePermission('moderation.view
   const evidenceOf = (r) => {
     if (!r.evidence_enc) return null;
     try {
-      return JSON.parse(openText(r.evidence_enc, evidenceContext(r.reference_code)));
+      const entries = JSON.parse(openText(r.evidence_enc, evidenceContext(r.reference_code)));
+      // Copied photos and voice notes: a 15-minute link, shown blurred until the moderator opens it.
+      return entries.map(({ media, ...e }) =>
+        media?.key ? { ...e, media: { kind: media.kind, url: storage.createDownloadUrl(media.key, 900, { contentType: media.mimeType }) } } : e,
+      );
     } catch {
       return [];
     }

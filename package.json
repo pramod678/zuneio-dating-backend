@@ -18,6 +18,7 @@
     "db:deploy": "prisma migrate deploy",
     "db:seed": "node --env-file-if-exists=.env prisma/seed.js",
     "db:seed:demo": "node --env-file-if-exists=.env prisma/seed-demo.js",
+    "db:seed:modules": "node --env-file-if-exists=.env prisma/seed-modules.js",
     "demo": "node --env-file-if-exists=.env prisma/demo-activity.js",
     "test": "node --env-file-if-exists=.env.test tests/setup/reset-db.js && node --env-file-if-exists=.env.test --test --test-concurrency=1 tests/*.test.js",
     "worker:dev": "nodemon src/jobs/worker.js",

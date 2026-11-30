@@ -4,7 +4,7 @@ import { redis } from '../../common/redis.js';
 import { logger } from '../../common/logger.js';
 import { metrics } from '../../common/metrics.js';
 import { sealText } from '../../common/crypto.js';
-import { badRequest, notFound, tooMany } from '../../common/errors.js';
+import { badRequest, conflict, notFound, tooMany } from '../../common/errors.js';
 import { consume } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
 import { pageOf } from '../../common/validate.js';
@@ -15,6 +15,20 @@ import { ageFromDob } from '../profiles/profile.helpers.js';
 import { isBlockedEitherWay } from '../discovery/discovery.service.js';
 import { analyzeMessage, isMassMessage, recordSignals, warningFor } from './chat.safety.js';
 import { decryptBody, messageContext } from './message.codec.js';
+import { callOutcome, callSummary, durationSeconds } from '../calls/call.format.js';
+import { assertMediaAllowed, attachmentView, createAttachment, readyAttachment, resolveGif } from './chat.media.js';
+import { hasFeature, requireFeature } from '../billing/billing.service.js';
+
+/** FR-MSG-10: a fixed set, so reactions can't carry their own messages. */
+export const REACTIONS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
+
+/** Everything a message view needs. */
+export const messageInclude = {
+  call: true,
+  attachment: true,
+  reactions: { orderBy: { created_date: 'asc' } },
+  reply_to: { include: { call: true } },
+};
 
 const memberCard = {
   include: {
@@ -39,9 +53,40 @@ export function normalizeBody(raw) {
 /** FR-MSG-09 read receipts are reciprocal: either member turning them off hides read state for both. */
 const receiptsOn = (a, b) => (a.preference?.read_receipts_enabled ?? true) && (b.preference?.read_receipts_enabled ?? true);
 
-function messageView(m, viewerId, receipts) {
+/** Whether `viewer` sees when their messages were read: both members allow it, and the viewer's plan includes it. */
+const receiptsFor = async (viewerId, a, b) => receiptsOn(a, b) && (await hasFeature(viewerId, 'readReceipts'));
+
+/** A finished call as it appears in the chat, worded for the viewer. */
+const callEntry = (c, viewerId) => ({
+  callId: c.call_id.toString(),
+  media: c.media,
+  outcome: callOutcome(c, viewerId),
+  durationSeconds: durationSeconds(c),
+});
+
+/** One line for a message: inbox previews and reply quotes. */
+export function snippet(m, viewerId) {
+  if (m.is_deleted) return 'Message unavailable';
+  if (m.call) return callSummary(m.call, viewerId);
+  const text = decryptBody(m) || null;
+  switch (m.kind) {
+    case 'photo':
+      return text ? `📷 ${text}` : '📷 Photo';
+    case 'gif':
+      return 'GIF';
+    case 'voice':
+      return '🎤 Voice message';
+    default:
+      return text;
+  }
+}
+
+const reactionsView = (reactions, viewerId) => (reactions ?? []).map((r) => ({ emoji: r.emoji, mine: r.user_id === viewerId }));
+
+export function messageView(m, viewerId, receipts) {
   const mine = m.sender_user_id === viewerId;
   const readAt = mine && !receipts ? null : m.read_at;
+  const kind = m.kind ?? 'text';
   return {
     messageId: m.message_id.toString(),
     conversationId: m.conversation_id.toString(),
@@ -49,13 +94,23 @@ function messageView(m, viewerId, receipts) {
     mine,
     // Lets the sender's devices swap their pending copy for the stored message.
     clientMessageId: mine ? m.client_message_id : null,
-    body: decryptBody(m),
+    kind,
+    // Text, a photo caption, or null (voice notes, GIFs, photos without a caption).
+    body: m.call ? callSummary(m.call, viewerId) : kind === 'text' ? decryptBody(m) : decryptBody(m) || null,
+    attachment: kind === 'photo' || kind === 'voice' ? attachmentView(m.attachment, mine) : null,
+    gif: kind === 'gif' ? m.gif : null,
+    replyTo: m.reply_to
+      ? { messageId: m.reply_to.message_id.toString(), mine: m.reply_to.sender_user_id === viewerId, kind: m.reply_to.kind, preview: snippet(m.reply_to, viewerId)?.slice(0, 120) ?? null }
+      : null,
+    reactions: reactionsView(m.reactions, viewerId),
+    // Set on call entries ("Missed video call"); the app draws these as call rows, not bubbles.
+    call: m.call ? callEntry(m.call, viewerId) : null,
     createdAt: m.created_date,
     status: mine ? (readAt ? 'read' : m.delivered_at ? 'delivered' : 'sent') : 'received',
     deliveredAt: m.delivered_at,
     readAt,
     // Recipient-side safety warning (FR-SAFE-10); the sender is never told a message was flagged.
-    warning: mine ? null : warningFor(m.safety_flags),
+    warning: mine || m.call ? null : warningFor(m.safety_flags),
   };
 }
 
@@ -77,7 +132,7 @@ const sides = (conv, meId) =>
  * Loads a conversation for one of its members. Closed conversations (unmatch, block),
  * deleted or banned counterparts and strangers all get the same 404 (SRS §7.3).
  */
-async function participantView(meId, conversationId) {
+export async function participantView(meId, conversationId) {
   const conv = await prisma.tbl_conversation.findFirst({
     where: { conversation_id: conversationId, match: participantWhere(meId) },
     include: { match: { include: { user_low: memberCard, user_high: memberCard } } },
@@ -122,7 +177,7 @@ export async function listConversations(meId, { cursor, limit }) {
     where,
     include: {
       match: { include: { user_low: memberCard, user_high: memberCard } },
-      messages: { where: { is_deleted: false }, orderBy: { message_id: 'desc' }, take: 1 },
+      messages: { where: { is_deleted: false }, orderBy: { message_id: 'desc' }, take: 1, include: messageInclude },
     },
     orderBy: [{ last_message_at: 'desc' }, { conversation_id: 'desc' }],
     take: limit + 1,
@@ -136,7 +191,7 @@ export async function listConversations(meId, { cursor, limit }) {
   });
 
   const ids = visible.map((c) => c.conversation_id);
-  const [unread, unreadTotal] = await Promise.all([
+  const [unread, unreadTotal, seeReads] = await Promise.all([
     ids.length
       ? prisma.tbl_message.groupBy({
           by: ['conversation_id'],
@@ -145,6 +200,7 @@ export async function listConversations(meId, { cursor, limit }) {
         })
       : [],
     prisma.tbl_message.count({ where: { sender_user_id: { not: meId }, read_at: null, is_deleted: false, conversation: base } }),
+    hasFeature(meId, 'readReceipts'),
   ]);
   const unreadBy = new Map(unread.map((u) => [u.conversation_id, u._count._all]));
   if (ids.length) await markDelivered(meId, ids);
@@ -155,13 +211,13 @@ export async function listConversations(meId, { cursor, limit }) {
     items: visible.map((c) => {
       const { me, other } = sides(c, meId);
       const lastMessage = c.messages[0];
-      const view = lastMessage ? messageView(lastMessage, meId, receiptsOn(me, other)) : null;
+      const view = lastMessage ? messageView(lastMessage, meId, seeReads && receiptsOn(me, other)) : null;
       return {
         conversationId: c.conversation_id.toString(),
         matchId: c.match_id.toString(),
         matchedAt: c.match.matched_at,
         user: memberView(other),
-        lastMessage: view && { messageId: view.messageId, mine: view.mine, preview: view.body?.slice(0, 140) ?? null, createdAt: view.createdAt, status: view.status },
+        lastMessage: view && { messageId: view.messageId, mine: view.mine, kind: view.kind, preview: snippet(lastMessage, meId)?.slice(0, 140) ?? null, createdAt: view.createdAt, status: view.status },
         unreadCount: unreadBy.get(c.conversation_id) ?? 0,
         muted: c.muted_user_ids.includes(meId),
         lastActivityAt: c.last_message_at,
@@ -181,10 +237,11 @@ export async function getMessages(meId, conversationId, { before, after, limit }
     },
     orderBy: { message_id: after ? 'asc' : 'desc' },
     take: limit + 1,
+    include: messageInclude,
   });
   const page = pageOf(rows, limit, (m) => m.message_id);
   await markDelivered(meId, [conversationId]);
-  const receipts = receiptsOn(me, other);
+  const receipts = await receiptsFor(meId, me, other);
   return {
     conversation: {
       conversationId: conv.conversation_id.toString(),
@@ -219,34 +276,68 @@ async function enforceSendLimits(user, conversationId, s) {
 }
 
 async function findByClientId(meId, clientMessageId) {
-  return prisma.tbl_message.findUnique({ where: { sender_user_id_client_message_id: { sender_user_id: meId, client_message_id: clientMessageId } } });
+  return prisma.tbl_message.findUnique({
+    where: { sender_user_id_client_message_id: { sender_user_id: meId, client_message_id: clientMessageId } },
+    include: messageInclude,
+  });
 }
 
-/** Sends a text message (FR-MSG-01/02). A retried send with the same clientMessageId returns the original. */
-export async function sendMessage(user, conversationId, { body, clientMessageId }) {
+/** Step 1 of sending a photo or voice note: checks, then a signed upload URL (see chat.media.js). */
+export async function startAttachment(user, conversationId, input) {
+  const { other } = await participantView(user.user_id, conversationId);
+  if (await isBlockedEitherWay(user.user_id, other.user_id)) throw notFound();
+  return createAttachment(user, { conversationId, other }, input);
+}
+
+/**
+ * Sends a message (FR-MSG-01/02, 10, 13, 14): text; a photo (optionally with a caption) or voice note
+ * uploaded with startAttachment; or a GIF. Any of them can reply to an earlier message. A retried send
+ * with the same clientMessageId returns the original.
+ */
+export async function sendMessage(user, conversationId, { body, clientMessageId, attachmentId, gifId, replyToId }) {
   const meId = user.user_id;
   const s = await getSettings();
-  const text = normalizeBody(body);
-  if (!text) throw badRequest('MSG_EMPTY', 'Write a message first');
+  const text = normalizeBody(body ?? '');
+  if (attachmentId && gifId) throw badRequest('VALIDATION_FAILED', 'Send one photo, voice message or GIF at a time');
+  if (!attachmentId && !gifId && !text) throw badRequest('MSG_EMPTY', 'Write a message first');
+  if (gifId && text) throw badRequest('VALIDATION_FAILED', 'GIFs are sent on their own');
   if ([...text].length > s['messages.max_length']) throw badRequest('MSG_TOO_LONG', `Messages can be up to ${s['messages.max_length']} characters`);
 
   const { conv, me, other } = await participantView(meId, conversationId);
-  const receipts = receiptsOn(me, other);
+  const receipts = await receiptsFor(meId, me, other);
   if (clientMessageId) {
     const prior = await findByClientId(meId, clientMessageId);
     if (prior?.conversation_id === conversationId) return { message: messageView(prior, meId, receipts), duplicate: true };
     if (prior) throw badRequest('MSG_CLIENT_ID_REUSED', 'This message ID was already used');
   }
   if (await isBlockedEitherWay(meId, other.user_id)) throw notFound();
+  if (replyToId) await requireFeature(meId, 'replies', 'Replying to a message is included with our paid plans. Upgrade to use it.');
   await enforceSendLimits(user, conversationId, s);
 
-  if (await isMassMessage(meId, conversationId, text, s['messages.duplicate_conversation_limit'])) {
+  if (text && (await isMassMessage(meId, conversationId, text, s['messages.duplicate_conversation_limit']))) {
     metrics.messagesBlocked.inc({ reason: 'mass_messaging' });
     await recordSignals(meId, conversationId, `refused-${Date.now()}`, ['mass_messaging']).catch((err) => logger.error({ err }, 'signal recording failed'));
     throw tooMany('MSG_DUPLICATE_LIMIT', 'You have sent this same message to a lot of people. Try writing something personal.', 3600);
   }
 
-  const flags = analyzeMessage(text);
+  let kind = 'text';
+  let attachment = null;
+  let gif = null;
+  if (attachmentId) {
+    await assertMediaAllowed(conversationId, other, s);
+    attachment = await readyAttachment(meId, conversationId, attachmentId);
+    kind = attachment.kind;
+    if (kind === 'voice' && text) throw badRequest('VALIDATION_FAILED', 'Voice messages are sent on their own');
+  } else if (gifId) {
+    gif = await resolveGif(meId, gifId);
+    kind = 'gif';
+  }
+  if (replyToId) {
+    const target = await prisma.tbl_message.findFirst({ where: { message_id: replyToId, conversation_id: conversationId, is_deleted: false } });
+    if (!target) throw badRequest('MSG_REPLY_NOT_FOUND', 'The message you’re replying to is no longer available');
+  }
+
+  const flags = text ? analyzeMessage(text) : [];
   let msg;
   try {
     msg = await prisma.$transaction(async (tx) => {
@@ -257,10 +348,17 @@ export async function sendMessage(user, conversationId, { body, clientMessageId 
           body_enc: sealText(text, messageContext(conversationId)),
           client_message_id: clientMessageId ?? null,
           safety_flags: flags,
+          kind,
+          gif: gif ?? undefined,
+          reply_to_id: replyToId ?? null,
         },
       });
+      if (attachment) {
+        const linked = await tx.tbl_message_attachment.updateMany({ where: { attachment_id: attachment.attachment_id, message_id: null }, data: { message_id: created.message_id } });
+        if (!linked.count) throw conflict('MEDIA_ALREADY_SENT', 'This was already sent');
+      }
       await tx.tbl_conversation.update({ where: { conversation_id: conversationId }, data: { last_message_at: created.created_date } });
-      return created;
+      return tx.tbl_message.findUnique({ where: { message_id: created.message_id }, include: messageInclude });
     });
   } catch (err) {
     // Two concurrent retries of the same send: the loser returns the winner's message.
@@ -305,10 +403,31 @@ export async function markRead(meId, conversationId, upToMessageId) {
     prisma.tbl_notification.updateMany({ where: { user_id: meId, deep_link: `zuneio://chat/${conversationId}`, read_at: null }, data: { read_at: readAt } }),
   ]);
   const payload = { conversationId: conversationId.toString(), upToMessageId: upToMessageId.toString(), readAt };
-  if (r.count && receiptsOn(me, other)) emitToUser(other.user_id, 'message:read', payload);
+  if (r.count && (await receiptsFor(other.user_id, me, other))) emitToUser(other.user_id, 'message:read', payload);
   // Keeps unread badges in sync on the member's other devices.
   emitToUser(meId, 'conversation:read', payload);
   return { read: r.count };
+}
+
+/** FR-MSG-10: sets (or with null, removes) this member's reaction; both members' screens update. */
+export async function react(meId, conversationId, messageId, emoji) {
+  const { other } = await participantView(meId, conversationId);
+  const msg = await prisma.tbl_message.findFirst({ where: { message_id: messageId, conversation_id: conversationId, is_deleted: false, call_id: null } });
+  if (!msg) throw notFound();
+  // Removing a reaction is always allowed, e.g. after a plan ends.
+  if (emoji) await requireFeature(meId, 'reactions', 'Reactions are included with our paid plans. Upgrade to use them.');
+  await consume(`react:${meId}`, 60, 60, 'RATE_LIMITED', 'Slow down a little');
+  const key = { message_id_user_id: { message_id: messageId, user_id: meId } };
+  if (emoji) {
+    await prisma.tbl_message_reaction.upsert({ where: key, create: { message_id: messageId, user_id: meId, emoji }, update: { emoji, created_date: new Date() } });
+  } else {
+    await prisma.tbl_message_reaction.deleteMany({ where: { message_id: messageId, user_id: meId } });
+  }
+  const reactions = await prisma.tbl_message_reaction.findMany({ where: { message_id: messageId }, orderBy: { created_date: 'asc' } });
+  const payload = (viewer) => ({ conversationId: conversationId.toString(), messageId: messageId.toString(), reactions: reactionsView(reactions, viewer) });
+  emitToUser(meId, 'message:reaction', payload(meId));
+  emitToUser(other.user_id, 'message:reaction', payload(other.user_id));
+  return payload(meId);
 }
 
 /** FR-MSG-04: notification control from inside a conversation. */

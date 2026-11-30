@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 // Empty values in .env files mean "not set".
 const optional = (type) => z.preprocess((v) => (v === '' ? undefined : v), type.optional());
+const splitList = (v) => v.split(',').map((x) => x.trim()).filter(Boolean);
+const iceUrls = (scheme) => (v) => splitList(v).every((u) => scheme.test(u));
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -69,6 +71,33 @@ const schema = z.object({
   // Invite links shared by members: `${INVITE_LINK_BASE}/<code>`. Unset = members share the code only.
   INVITE_LINK_BASE: optional(z.string().url()),
 
+  // Google / Apple sign-in: the ID-token audiences the API accepts (comma-separated). Google = the Web OAuth
+  // client ID of the shared zuneio-musix-studio project (the app's GOOGLE_SERVER_CLIENT_ID); empty turns Google
+  // sign-in off. Apple = the iOS bundle ID.
+  GOOGLE_CLIENT_IDS: z.string().default(''),
+  APPLE_CLIENT_IDS: z.string().default('com.zuneio.zuneio'),
+
+  // Policy pages the apps link to (sent in GET /config, so they can change without an app release).
+  // Placeholders until the real pages are live: replace them in the server's .env.
+  TERMS_URL: z.string().url().default('https://zuneio.app/terms'),
+  PRIVACY_URL: z.string().url().default('https://zuneio.app/privacy'),
+  GUIDELINES_URL: z.string().url().default('https://zuneio.app/community-guidelines'),
+
+  // Voice and video calls (FR-MSG-15). Media goes peer-to-peer over WebRTC; ICE servers help the two devices
+  // connect. TURN uses coturn's shared-secret REST credentials (use-auth-secret / static-auth-secret), so the
+  // API hands each member short-lived credentials and never a fixed password.
+  ICE_STUN_URLS: z.string().default('').refine(iceUrls(/^stuns?:/), 'comma-separated stun: URLs'),
+  TURN_URLS: z.string().default('').refine(iceUrls(/^turns?:/), 'comma-separated turn: or turns: URLs'),
+  TURN_SECRET: optional(z.string().min(32)),
+  // Long enough for the longest call: an allocation cannot be refreshed once its credentials expire.
+  TURN_CREDENTIAL_TTL_SECONDS: z.coerce.number().int().min(600).default(6 * 3600),
+  // true = media only through the TURN relay, so members never see each other's IP address. Defaults to
+  // true in production (calls stay off until TURN is configured) and false elsewhere (same-network testing).
+  CALLS_RELAY_ONLY: optional(z.enum(['true', 'false'])),
+
+  // GIFs in chat (GIPHY). Unset = no GIF button. The key stays on the server: the app searches through the API.
+  GIPHY_API_KEY: optional(z.string().min(16)),
+
   TERMS_VERSION: z.string().default('2026-11-v1'),
   PRIVACY_VERSION: z.string().default('2026-11-v1'),
   MIN_APP_VERSION: z.string().default('0.1.0'),
@@ -81,6 +110,9 @@ const parsed = schema
     }
     if (e.PUSH_PROVIDER === 'fcm' && !e.FCM_SERVICE_ACCOUNT_FILE) {
       ctx.addIssue({ code: 'custom', path: ['FCM_SERVICE_ACCOUNT_FILE'], message: 'required when PUSH_PROVIDER=fcm' });
+    }
+    if (e.TURN_URLS.trim() && !e.TURN_SECRET) {
+      ctx.addIssue({ code: 'custom', path: ['TURN_SECRET'], message: 'required when TURN_URLS is set' });
     }
     if (e.ERROR_REPORTER === 'webhook' && !e.ERROR_REPORTER_WEBHOOK_URL) {
       ctx.addIssue({ code: 'custom', path: ['ERROR_REPORTER_WEBHOOK_URL'], message: 'required when ERROR_REPORTER=webhook' });
@@ -106,6 +138,9 @@ if (!parsed.success) {
 export const env = parsed.data;
 export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
+export const iceStunUrls = splitList(env.ICE_STUN_URLS);
+export const turnUrls = splitList(env.TURN_URLS);
+export const callsRelayOnly = env.CALLS_RELAY_ONLY ? env.CALLS_RELAY_ONLY === 'true' : isProd;
 
 const proxy = env.TRUST_PROXY;
 export const trustProxy = proxy === 'true' ? true : proxy === 'false' ? false : /^\d+$/.test(proxy) ? Number(proxy) : proxy;

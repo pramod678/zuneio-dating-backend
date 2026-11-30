@@ -64,6 +64,22 @@ export const SETTING_DEFAULTS = {
   'billing.monthly_credit_valid_days': 30,
   // Refunds at or above this amount (major currency units) need a second approver.
   'billing.refund_four_eyes_amount': 1000,
+  // Photos, voice notes and GIFs in chat (FR-MSG-13/14). Photos and voice notes unlock once the other
+  // member has replied (1), so nobody receives media from someone they never answered.
+  'messages.media_after_reply': 1,
+  'messages.attachments_per_day': 60,
+  'messages.voice_max_seconds': 120,
+  'messages.voice_max_bytes': 3 * 1024 * 1024,
+  'messages.gifs_enabled': 1,
+  // Voice and video calls (FR-MSG-15). 0 turns calls off everywhere (kill switch).
+  'calls.enabled': 1,
+  'calls.ring_seconds': 40,
+  // Apps send a heartbeat every calls.heartbeat_seconds; a call silent for calls.stale_seconds is ended.
+  'calls.heartbeat_seconds': 15,
+  'calls.stale_seconds': 50,
+  'calls.starts_per_hour': 20,
+  // Unanswered calls to the same member in an hour before further calls to them are refused.
+  'calls.unanswered_per_member_per_hour': 3,
 };
 
 let cache = null;

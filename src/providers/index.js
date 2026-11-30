@@ -12,6 +12,7 @@
  *   errorReporter.capture(err, context)                 -> void (never throws)
  *   billing.verify / subscriptionState / parseNotification / refund (see billing/devBilling.js)
  *   verification.submit(case)                           -> { status: 'pending', providerRef } (see verification/)
+ *   gifs.enabled() / trending(offset) / search(q, offset) / get(id)   (see gifs/giphy.js)
  *
  * push.send may return { invalidTokens } so uninstalled devices are cleaned up.
  */
@@ -47,6 +48,7 @@ export const verificationProvider =
 // `stores` needs the Google Play and App Store adapters and their credentials (not built yet).
 export const billingProvider = env.BILLING_PROVIDER === 'dev' ? devBilling : notConfigured('BILLING_PROVIDER', env.BILLING_PROVIDER);
 export const errorReporter = env.ERROR_REPORTER === 'webhook' ? webhookReporter : logReporter;
+export { giphy as gifProvider } from './gifs/giphy.js';
 
 // Production must not boot with an adapter that would only fail on first use (e.g. at sign-in).
 if (isProd && unimplemented.length) {
