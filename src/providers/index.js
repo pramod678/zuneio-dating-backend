@@ -10,13 +10,15 @@
  *   push.send({ userId, tokens, title, body, data })    -> Promise<void>
  *   moderation.checkImage(buffer)                       -> { decision: 'approve'|'review'|'reject', labels }
  *   errorReporter.capture(err, context)                 -> void (never throws)
- *   billing.verify / subscriptionState / parseNotification / refund (see billing/devBilling.js)
+ *   billing.verify / subscriptionState / parseNotification / refund (see billing/devBilling.js); the
+ *     `platform` picks the adapter: razorpay → billing/razorpayBilling.js, the stores → BILLING_PROVIDER
  *   verification.submit(case)                           -> { status: 'pending', providerRef } (see verification/)
  *   gifs.enabled() / trending(offset) / search(q, offset) / get(id)   (see gifs/giphy.js)
  *
  * push.send may return { invalidTokens } so uninstalled devices are cleaned up.
  */
 import { env, isProd } from '../config/env.js';
+import { badRequest } from '../common/errors.js';
 import { consoleOtp } from './otp/consoleOtp.js';
 import { localStorage } from './storage/localStorage.js';
 import { consolePush } from './push/consolePush.js';
@@ -26,6 +28,8 @@ import { webhookReporter } from './errors/webhookReporter.js';
 import { manualModeration } from './moderation/manualModeration.js';
 import { manualVerification } from './verification/manualVerification.js';
 import { devBilling } from './billing/devBilling.js';
+import { razorpayBilling, razorpayOff } from './billing/razorpayBilling.js';
+import { createS3Storage } from './storage/s3Storage.js';
 
 const unimplemented = [];
 
@@ -39,14 +43,65 @@ function notConfigured(name, value) {
 }
 
 export const otpProvider = env.OTP_PROVIDER === 'console' ? consoleOtp : notConfigured('OTP_PROVIDER', env.OTP_PROVIDER);
-export const storage = env.STORAGE_PROVIDER === 'local' ? localStorage : notConfigured('STORAGE_PROVIDER', env.STORAGE_PROVIDER);
+const STORAGE = {
+  local: () => localStorage,
+  s3: () =>
+    createS3Storage({
+      name: 's3',
+      endpoint: env.S3_ENDPOINT ?? `https://s3.${env.S3_AWS_REGION}.amazonaws.com`,
+      // Custom S3-compatible endpoints are usually path-style only.
+      pathStyle: Boolean(env.S3_ENDPOINT),
+      bucket: env.S3_BUCKET_NAME,
+      region: env.S3_AWS_REGION,
+      accessKeyId: env.S3_AWS_ACCESS_KEY,
+      secretAccessKey: env.S3_AWS_ACCESS_SECRET_KEY,
+      sse: env.S3_SERVER_SIDE_ENCRYPTION,
+      kmsKeyId: env.S3_KMS_KEY_ID,
+      maxReadBytes: env.STORAGE_MAX_READ_BYTES,
+    }),
+  r2: () =>
+    createS3Storage({
+      name: 'r2',
+      endpoint: env.R2_ENDPOINT ?? `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      pathStyle: true,
+      bucket: env.R2_BUCKET_NAME,
+      region: 'auto',
+      accessKeyId: env.R2_ACCESS_KEY_ID,
+      secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+      // R2 encrypts every object at rest itself and rejects the SSE header.
+      sse: null,
+      maxReadBytes: env.STORAGE_MAX_READ_BYTES,
+    }),
+};
+export const storage = STORAGE[env.STORAGE_PROVIDER]();
 export const pushProvider = { console: consolePush, fcm: fcmPush }[env.PUSH_PROVIDER] ?? notConfigured('PUSH_PROVIDER', env.PUSH_PROVIDER);
 export const moderationProvider =
   env.MODERATION_PROVIDER === 'manual' ? manualModeration : notConfigured('MODERATION_PROVIDER', env.MODERATION_PROVIDER);
 export const verificationProvider =
   env.VERIFICATION_PROVIDER === 'manual' ? manualVerification : notConfigured('VERIFICATION_PROVIDER', env.VERIFICATION_PROVIDER);
 // `stores` needs the Google Play and App Store adapters and their credentials (not built yet).
-export const billingProvider = env.BILLING_PROVIDER === 'dev' ? devBilling : notConfigured('BILLING_PROVIDER', env.BILLING_PROVIDER);
+const noStores = {
+  name: 'none',
+  verify: async () => {
+    throw badRequest('BILLING_STORE_UNAVAILABLE', 'Store purchases aren’t available');
+  },
+  subscriptionState: async () => null,
+  parseNotification: async () => {
+    throw badRequest('BILLING_STORE_UNAVAILABLE', 'Store purchases aren’t available');
+  },
+  refund: async () => {
+    throw badRequest('BILLING_STORE_UNAVAILABLE', 'Store purchases aren’t available');
+  },
+};
+const storeBilling = { dev: devBilling, none: noStores }[env.BILLING_PROVIDER] ?? notConfigured('BILLING_PROVIDER', env.BILLING_PROVIDER);
+export const razorpay = env.RAZORPAY_ENABLED ? razorpayBilling : razorpayOff;
+const billingFor = (platform) => (platform === 'razorpay' ? razorpay : storeBilling);
+export const billingProvider = {
+  verify: (args) => billingFor(args.platform).verify(args),
+  subscriptionState: (args) => billingFor(args.platform).subscriptionState(args),
+  parseNotification: (platform, request) => billingFor(platform).parseNotification(platform, request),
+  refund: (args) => billingFor(args.platform).refund(args),
+};
 export const errorReporter = env.ERROR_REPORTER === 'webhook' ? webhookReporter : logReporter;
 export { giphy as gifProvider } from './gifs/giphy.js';
 

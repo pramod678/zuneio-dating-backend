@@ -31,6 +31,7 @@ enum BillingPlatform {
   google_play
   app_store
   dev
+  razorpay
 }
 
 enum ProductKind {
@@ -301,6 +302,7 @@ model tbl_user_master {
   boosts              tbl_user_boost[]
   attachments         tbl_message_attachment[]
   reactions           tbl_message_reaction[]
+  message_stars       tbl_message_star[]
   calls_made          tbl_call[]                   @relation("call_caller")
   calls_received      tbl_call[]                   @relation("call_callee")
 
@@ -621,7 +623,7 @@ model tbl_conversation {
   created_date    DateTime  @default(now())
   closed_at       DateTime?
 
-  match    tbl_match_master @relation(fields: [match_id], references: [match_id], onDelete: Cascade)
+  match       tbl_match_master         @relation(fields: [match_id], references: [match_id], onDelete: Cascade)
   messages    tbl_message[]
   calls       tbl_call[]
   attachments tbl_message_attachment[]
@@ -630,26 +632,33 @@ model tbl_conversation {
 /// One-to-one chat message (FR-MSG-01..07). The body is AES-256-GCM encrypted at rest
 /// (FR-MSG-05); the database never holds message text in the clear.
 model tbl_message {
-  message_id        BigInt    @id @default(autoincrement())
-  conversation_id   BigInt
-  sender_user_id    BigInt
-  body_enc          String
+  message_id          BigInt      @id @default(autoincrement())
+  conversation_id     BigInt
+  sender_user_id      BigInt
+  body_enc            String
   /// Client-generated idempotency key so a retried send never duplicates a message.
-  client_message_id String?
+  client_message_id   String?
   /// Safety signals found at send time, e.g. payment_request, contact_sharing, external_link.
-  safety_flags      String[]  @default([])
-  delivered_at      DateTime?
-  read_at           DateTime?
-  created_date      DateTime  @default(now())
-  is_deleted        Boolean   @default(false)
+  safety_flags        String[]    @default([])
+  delivered_at        DateTime?
+  read_at             DateTime?
+  created_date        DateTime    @default(now())
+  is_deleted          Boolean     @default(false)
   /// Set on the chat entry that records a finished call ("Missed video call", "Voice call · 3:12").
-  call_id           BigInt?   @unique
+  call_id             BigInt?     @unique
   /// text, or a photo / voice note (see tbl_message_attachment) or GIF; body_enc then holds the caption, if any.
-  kind              MessageKind @default(text)
+  kind                MessageKind @default(text)
   /// GIF details checked with the provider at send time: { provider, id, title, url, stillUrl, width, height }.
-  gif               Json?
+  gif                 Json?
   /// FR-MSG-10: the message this one replies to, in the same conversation.
-  reply_to_id       BigInt?
+  reply_to_id         BigInt?
+  /// Sent with Forward (shown as "Forwarded").
+  forwarded           Boolean     @default(false)
+  /// "Delete for everyone": hidden from both members. The row (still encrypted) is kept for reports and
+  /// safety review for the normal retention period, so unsending can't hide abuse.
+  unsent_at           DateTime?
+  /// "Delete for me": members who removed this message from their own view.
+  hidden_for_user_ids BigInt[]    @default([])
 
   conversation tbl_conversation        @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
   sender       tbl_user_master         @relation(fields: [sender_user_id], references: [user_id], onDelete: Cascade)
@@ -658,6 +667,7 @@ model tbl_message {
   replies      tbl_message[]           @relation("message_reply")
   attachment   tbl_message_attachment?
   reactions    tbl_message_reaction[]
+  stars        tbl_message_star[]
 
   @@unique([sender_user_id, client_message_id])
   @@index([conversation_id, message_id])
@@ -692,6 +702,19 @@ model tbl_message_attachment {
   message      tbl_message?     @relation(fields: [message_id], references: [message_id], onDelete: SetNull)
 
   @@index([uploader_user_id, created_date])
+}
+
+/// Starred messages: each member's own bookmarks.
+model tbl_message_star {
+  user_id      BigInt
+  message_id   BigInt
+  created_date DateTime @default(now())
+
+  user    tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  message tbl_message     @relation(fields: [message_id], references: [message_id], onDelete: Cascade)
+
+  @@id([user_id, message_id])
+  @@index([user_id, created_date])
 }
 
 /// FR-MSG-10: one emoji reaction per member per message, from a fixed set.
@@ -1340,6 +1363,10 @@ model tbl_store_product {
   credit_quantity     Int?
   /// Months a purchased credit stays usable.
   credit_valid_months Int?
+  /// Razorpay only: the price in the currency's smallest unit (paise for INR). Stores set their own prices.
+  price_minor         Int?
+  /// Razorpay only: ISO 4217 currency, e.g. INR.
+  currency            String?         @db.VarChar(3)
   is_activated        Boolean         @default(true)
   created_by          BigInt?
   created_date        DateTime        @default(now())

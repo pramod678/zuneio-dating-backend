@@ -28,7 +28,11 @@ export const messageInclude = {
   attachment: true,
   reactions: { orderBy: { created_date: 'asc' } },
   reply_to: { include: { call: true } },
+  stars: { select: { user_id: true } },
 };
+
+/** Messages a member sees: not hidden by "Delete for me" (unsent ones stay as "This message was deleted"). */
+export const visibleTo = (meId) => ({ is_deleted: false, NOT: { hidden_for_user_ids: { has: meId } } });
 
 const memberCard = {
   include: {
@@ -54,7 +58,7 @@ export function normalizeBody(raw) {
 const receiptsOn = (a, b) => (a.preference?.read_receipts_enabled ?? true) && (b.preference?.read_receipts_enabled ?? true);
 
 /** Whether `viewer` sees when their messages were read: both members allow it, and the viewer's plan includes it. */
-const receiptsFor = async (viewerId, a, b) => receiptsOn(a, b) && (await hasFeature(viewerId, 'readReceipts'));
+export const receiptsFor = async (viewerId, a, b) => receiptsOn(a, b) && (await hasFeature(viewerId, 'readReceipts'));
 
 /** A finished call as it appears in the chat, worded for the viewer. */
 const callEntry = (c, viewerId) => ({
@@ -67,6 +71,7 @@ const callEntry = (c, viewerId) => ({
 /** One line for a message: inbox previews and reply quotes. */
 export function snippet(m, viewerId) {
   if (m.is_deleted) return 'Message unavailable';
+  if (m.unsent_at) return m.sender_user_id === viewerId ? 'You deleted this message' : 'This message was deleted';
   if (m.call) return callSummary(m.call, viewerId);
   const text = decryptBody(m) || null;
   switch (m.kind) {
@@ -86,6 +91,31 @@ const reactionsView = (reactions, viewerId) => (reactions ?? []).map((r) => ({ e
 export function messageView(m, viewerId, receipts) {
   const mine = m.sender_user_id === viewerId;
   const readAt = mine && !receipts ? null : m.read_at;
+  if (m.unsent_at) {
+    // "Delete for everyone": nothing of the content leaves the server.
+    return {
+      messageId: m.message_id.toString(),
+      conversationId: m.conversation_id.toString(),
+      senderId: m.sender_user_id.toString(),
+      mine,
+      clientMessageId: mine ? m.client_message_id : null,
+      kind: 'deleted',
+      body: null,
+      attachment: null,
+      gif: null,
+      replyTo: null,
+      reactions: [],
+      call: null,
+      forwarded: false,
+      starred: false,
+      createdAt: m.created_date,
+      unsentAt: m.unsent_at,
+      status: mine ? (readAt ? 'read' : m.delivered_at ? 'delivered' : 'sent') : 'received',
+      deliveredAt: m.delivered_at,
+      readAt,
+      warning: null,
+    };
+  }
   const kind = m.kind ?? 'text';
   return {
     messageId: m.message_id.toString(),
@@ -99,10 +129,12 @@ export function messageView(m, viewerId, receipts) {
     body: m.call ? callSummary(m.call, viewerId) : kind === 'text' ? decryptBody(m) : decryptBody(m) || null,
     attachment: kind === 'photo' || kind === 'voice' ? attachmentView(m.attachment, mine) : null,
     gif: kind === 'gif' ? m.gif : null,
-    replyTo: m.reply_to
+    replyTo: m.reply_to && !m.reply_to.unsent_at
       ? { messageId: m.reply_to.message_id.toString(), mine: m.reply_to.sender_user_id === viewerId, kind: m.reply_to.kind, preview: snippet(m.reply_to, viewerId)?.slice(0, 120) ?? null }
       : null,
     reactions: reactionsView(m.reactions, viewerId),
+    forwarded: Boolean(m.forwarded),
+    starred: (m.stars ?? []).some((x) => x.user_id === viewerId),
     // Set on call entries ("Missed video call"); the app draws these as call rows, not bubbles.
     call: m.call ? callEntry(m.call, viewerId) : null,
     createdAt: m.created_date,
@@ -177,7 +209,7 @@ export async function listConversations(meId, { cursor, limit }) {
     where,
     include: {
       match: { include: { user_low: memberCard, user_high: memberCard } },
-      messages: { where: { is_deleted: false }, orderBy: { message_id: 'desc' }, take: 1, include: messageInclude },
+      messages: { where: visibleTo(meId), orderBy: { message_id: 'desc' }, take: 1, include: messageInclude },
     },
     orderBy: [{ last_message_at: 'desc' }, { conversation_id: 'desc' }],
     take: limit + 1,
@@ -232,7 +264,7 @@ export async function getMessages(meId, conversationId, { before, after, limit }
   const rows = await prisma.tbl_message.findMany({
     where: {
       conversation_id: conversationId,
-      is_deleted: false,
+      ...visibleTo(meId),
       ...(before ? { message_id: { lt: before } } : after ? { message_id: { gt: after } } : {}),
     },
     orderBy: { message_id: after ? 'asc' : 'desc' },
@@ -249,6 +281,7 @@ export async function getMessages(meId, conversationId, { before, after, limit }
       user: memberView(other),
       muted: conv.muted_user_ids.includes(meId),
       readReceipts: receipts,
+      matchedAt: conv.match.matched_at,
     },
     nextCursor: page.nextCursor,
     items: page.items.map((m) => messageView(m, meId, receipts)),
@@ -256,7 +289,7 @@ export async function getMessages(meId, conversationId, { before, after, limit }
 }
 
 /** SRS §7.2: per-user burst and per-conversation limits, stricter for new accounts; breach pauses sending. */
-async function enforceSendLimits(user, conversationId, s) {
+export async function enforceSendLimits(user, conversationId, s) {
   const blockKey = `msg:block:${user.user_id}`;
   const blockedFor = await redis.ttl(blockKey);
   if (blockedFor > 0) throw tooMany('MSG_SEND_BLOCKED', 'Sending is paused for a few minutes because you sent messages very quickly.', blockedFor);
@@ -333,7 +366,7 @@ export async function sendMessage(user, conversationId, { body, clientMessageId,
     kind = 'gif';
   }
   if (replyToId) {
-    const target = await prisma.tbl_message.findFirst({ where: { message_id: replyToId, conversation_id: conversationId, is_deleted: false } });
+    const target = await prisma.tbl_message.findFirst({ where: { message_id: replyToId, conversation_id: conversationId, is_deleted: false, unsent_at: null } });
     if (!target) throw badRequest('MSG_REPLY_NOT_FOUND', 'The message you’re replying to is no longer available');
   }
 
@@ -368,6 +401,13 @@ export async function sendMessage(user, conversationId, { body, clientMessageId,
     throw err;
   }
 
+  await deliverNewMessage({ msg, meId, conv, other, receipts, flags });
+  return { message: messageView(msg, meId, receipts), duplicate: false };
+}
+
+/** After a message is stored: realtime to both members, delivery receipt, notification, safety signals. */
+export async function deliverNewMessage({ msg, meId, conv, other, receipts, flags }) {
+  const conversationId = msg.conversation_id;
   metrics.messagesSent.inc();
   for (const flag of flags) metrics.messageSafetyFlags.inc({ flag });
 
@@ -389,7 +429,6 @@ export async function sendMessage(user, conversationId, { body, clientMessageId,
     await notify(other.user_id, { category: 'message', title: 'New message', body: 'You have a new message from a match.', deepLink: `zuneio://chat/${id}`, replaceUnread: true });
   }
   await recordSignals(meId, conversationId, msg.message_id, flags).catch((err) => logger.error({ err }, 'signal recording failed'));
-  return { message: messageView(msg, meId, receipts), duplicate: false };
 }
 
 /** Marks the counterpart's messages up to `upToMessageId` as read. */
@@ -412,7 +451,7 @@ export async function markRead(meId, conversationId, upToMessageId) {
 /** FR-MSG-10: sets (or with null, removes) this member's reaction; both members' screens update. */
 export async function react(meId, conversationId, messageId, emoji) {
   const { other } = await participantView(meId, conversationId);
-  const msg = await prisma.tbl_message.findFirst({ where: { message_id: messageId, conversation_id: conversationId, is_deleted: false, call_id: null } });
+  const msg = await prisma.tbl_message.findFirst({ where: { message_id: messageId, conversation_id: conversationId, is_deleted: false, unsent_at: null, call_id: null } });
   if (!msg) throw notFound();
   // Removing a reaction is always allowed, e.g. after a plan ends.
   if (emoji) await requireFeature(meId, 'reactions', 'Reactions are included with our paid plans. Upgrade to use them.');
@@ -468,4 +507,17 @@ export async function icebreakers(meId, matchId) {
     if (suggestions.length === 5) break;
   }
   return { sharedInterests: shared, suggestions };
+}
+
+/**
+ * "Typing…": the app calls this every few seconds while the member types; the other member's
+ * devices show it for a few seconds after each signal. At most one signal per member per chat
+ * every 2 seconds is passed on, and nothing is stored.
+ */
+export async function signalTyping(meId, conversationId) {
+  const { other } = await participantView(meId, conversationId);
+  if (await isBlockedEitherWay(meId, other.user_id)) return { sent: false };
+  const fresh = await redis.set(`chat:typing:${conversationId}:${meId}`, '1', 'PX', 2000, 'NX');
+  if (fresh) emitToUser(other.user_id, 'conversation:typing', { conversationId: conversationId.toString(), userId: meId.toString() });
+  return { sent: Boolean(fresh) };
 }

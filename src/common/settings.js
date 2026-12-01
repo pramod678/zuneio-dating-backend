@@ -71,6 +71,13 @@ export const SETTING_DEFAULTS = {
   'messages.voice_max_seconds': 120,
   'messages.voice_max_bytes': 3 * 1024 * 1024,
   'messages.gifs_enabled': 1,
+  // Message actions. "Delete for everyone" works for this long after sending (minutes; 0 = never).
+  'messages.unsend_window_minutes': 48 * 60,
+  // Chats one forward can go to at once.
+  'messages.forward_max_chats': 5,
+  // 1 = members may forward photos and voice notes they received; 0 (default) protects the sender's privacy:
+  // only your own photos and voice notes can be forwarded. Received text and GIFs can always be forwarded.
+  'messages.forward_received_media': 0,
   // Voice and video calls (FR-MSG-15). 0 turns calls off everywhere (kill switch).
   'calls.enabled': 1,
   'calls.ring_seconds': 40,

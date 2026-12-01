@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { env } from '../config/env.js';
+import { env, razorpayInAppPlatforms } from '../config/env.js';
 import { prisma } from '../common/prisma.js';
 import { ok } from '../common/response.js';
 import { getSettings } from '../common/settings.js';
@@ -43,11 +43,14 @@ apiRouter.get('/config', async (req, res) => {
       maxMessageLength: s['messages.max_length'],
       voiceMaxSeconds: s['messages.voice_max_seconds'],
       mediaAfterReply: Boolean(s['messages.media_after_reply']),
+      unsendWindowMinutes: s['messages.unsend_window_minutes'],
+      forwardMaxChats: s['messages.forward_max_chats'],
+      forwardReceivedMedia: Boolean(s['messages.forward_received_media']),
       passCooldownDays: s['discovery.pass_cooldown_days'],
     },
     realtimePath: '/realtime',
     grievanceOfficer: supportMeta().grievanceOfficer,
-    features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), calls: callsAvailable(s), gifs: await gifsAvailable() },
+    features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), calls: callsAvailable(s), gifs: await gifsAvailable(), razorpay: razorpayInAppPlatforms },
   });
 });
 

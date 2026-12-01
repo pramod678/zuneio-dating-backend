@@ -9,7 +9,7 @@ import * as billing from './billing.service.js';
 /** Plans, purchases and entitlements for members (FR-MON-01..05). */
 export const billingRouter = Router();
 
-const platform = z.enum(['google_play', 'app_store', 'dev']);
+const platform = z.enum(['google_play', 'app_store', 'dev', 'razorpay']);
 const purchase = z.object({ productId: z.string().min(1).max(200), purchaseToken: z.string().min(8).max(4096) });
 
 billingRouter.get('/plans', async (req, res) => {
@@ -28,6 +28,12 @@ billingRouter.post('/purchases/restore', async (req, res) => {
   const b = parse(z.object({ platform, purchases: z.array(purchase).max(50) }), req.body);
   const results = await billing.restorePurchases(req.user, b, req);
   ok(res, { results, ...(await billing.memberBilling(req.user.user_id)) });
+});
+
+/** Razorpay: the order the app opens checkout with. The app then sends what checkout returned to /purchases/verify. */
+billingRouter.post('/payments/razorpay/orders', async (req, res) => {
+  const { productId } = parse(z.object({ productId: z.string().min(1).max(200) }), req.body);
+  ok(res, await billing.createRazorpayOrder(req.user, productId), 201);
 });
 
 billingRouter.get('/me/entitlements', async (req, res) => {
@@ -53,7 +59,13 @@ billingRouter.put('/me/incognito', async (req, res) => {
  */
 export async function storeWebhook(req, res) {
   const p = parse(platform, req.params.platform);
-  const event = await billingProvider.parseNotification(p, { headers: req.headers, body: req.body ?? {} });
+  // rawBody: the exact bytes, for providers that sign them (Razorpay); see app.js.
+  const event = await billingProvider.parseNotification(p, { headers: req.headers, rawBody: req.rawBody, body: req.body ?? {} });
+  if (p === 'razorpay') {
+    // Razorpay sends every event the webhook subscribes to; acknowledge the ones Zuneio doesn't use.
+    if (event.event === 'paid') return ok(res, await billing.fulfilRazorpayPayment(event.orderId, event.paymentId));
+    if (!event.event) return ok(res, { applied: false });
+  }
   if (!event?.event) throw badRequest('BILLING_UNKNOWN_EVENT', 'Unknown event');
   ok(res, await billing.applyStoreEvent(p, event));
 }

@@ -4,7 +4,7 @@ import { logger } from './common/logger.js';
 import { prisma } from './common/prisma.js';
 import { redis } from './common/redis.js';
 import { lifecycle } from './common/lifecycle.js';
-import { errorReporter } from './providers/index.js';
+import { errorReporter, storage } from './providers/index.js';
 import { attachRealtime, closeRealtime } from './realtime/socket.js';
 import { closeQueue, warnIfNoWorker } from './jobs/queue.js';
 import { createApp } from './app.js';
@@ -17,6 +17,11 @@ attachRealtime(server);
 
 server.listen(env.PORT, () => {
   logger.info(`Zuneio API listening on :${env.PORT} (${env.NODE_ENV})`);
+  // Uploads go straight to the bucket, so a bucket problem would only show as failed photo uploads.
+  storage.check?.().then((problem) => {
+    if (problem) logger.error(`File storage (STORAGE_PROVIDER=${env.STORAGE_PROVIDER}) isn't working: ${problem}. Photo, voice note and selfie uploads will fail.`);
+    else if (storage.check) logger.info(`File storage ready (STORAGE_PROVIDER=${env.STORAGE_PROVIDER})`);
+  });
   // Gives `npm run dev` time to start its worker before checking.
   if (!isProd) setTimeout(() => warnIfNoWorker().catch(() => {}), 5000).unref();
 });

@@ -4,6 +4,7 @@ import { ok } from '../../common/response.js';
 import { idParam, parse } from '../../common/validate.js';
 import * as chat from './chat.service.js';
 import { findGifs } from './chat.media.js';
+import * as actions from './chat.actions.js';
 
 export const conversationsRouter = Router();
 
@@ -35,6 +36,28 @@ conversationsRouter.get('/', async (req, res) => {
   ok(res, await chat.listConversations(req.user.user_id, parse(inboxQuery, req.query)));
 });
 
+/** Starred messages, all chats or one (`conversationId`). */
+conversationsRouter.get('/starred', async (req, res) => {
+  const q = parse(z.object({ conversationId: idParam.optional(), limit: z.coerce.number().int().min(1).max(200).default(100) }), req.query);
+  ok(res, await actions.listStarred(req.user.user_id, q));
+});
+
+conversationsRouter.post('/:id/messages/:messageId/forward', async (req, res) => {
+  const { conversationIds } = parse(z.object({ conversationIds: z.array(idParam).min(1).max(20) }), req.body);
+  ok(res, await actions.forwardMessage(req.user, parse(idParam, req.params.id), parse(idParam, req.params.messageId), conversationIds));
+});
+
+/** `?for=me` (default) or `?for=everyone`. */
+conversationsRouter.delete('/:id/messages/:messageId', async (req, res) => {
+  const scope = parse(z.enum(['me', 'everyone']).default('me'), req.query.for);
+  ok(res, await actions.deleteMessage(req.user.user_id, parse(idParam, req.params.id), parse(idParam, req.params.messageId), scope));
+});
+
+conversationsRouter.put('/:id/messages/:messageId/star', async (req, res) => {
+  const { starred } = parse(z.object({ starred: z.boolean() }), req.body);
+  ok(res, await actions.setStarred(req.user.user_id, parse(idParam, req.params.id), parse(idParam, req.params.messageId), starred));
+});
+
 conversationsRouter.get('/:id/messages', async (req, res) => {
   ok(res, await chat.getMessages(req.user.user_id, parse(idParam, req.params.id), parse(historyQuery, req.query)));
 });
@@ -56,6 +79,11 @@ conversationsRouter.put('/:id/messages/:messageId/reaction', async (req, res) =>
 conversationsRouter.post('/:id/read', async (req, res) => {
   const { upToMessageId } = parse(z.object({ upToMessageId: idParam }), req.body);
   ok(res, await chat.markRead(req.user.user_id, parse(idParam, req.params.id), upToMessageId));
+});
+
+/** "Typing…" signal, sent by the app every few seconds while typing. */
+conversationsRouter.post('/:id/typing', async (req, res) => {
+  ok(res, await chat.signalTyping(req.user.user_id, parse(idParam, req.params.id)));
 });
 
 conversationsRouter.put('/:id/mute', async (req, res) => {

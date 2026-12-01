@@ -31,6 +31,13 @@ const schema = z.object({
   MESSAGE_ENC_KEYS: z
     .string()
     .regex(/^[a-z0-9]{1,16}:[0-9a-f]{64}(,[a-z0-9]{1,16}:[0-9a-f]{64})*$/i, 'comma-separated keyId:64-hex-char keys, newest first'),
+  // Request/response payload encryption (same format as Musix Digital): clients that send `X-Encrypted: 1`
+  // post { payload } and get { payload } back, AES-CBC with ENCRYPTION_KEY (16/24/32 characters → AES-128/192/256)
+  // and a random IV_LENGTH-byte IV per message. The same key is in the app's and the admin console's settings,
+  // so it hides payloads from casual inspection; HTTPS is what protects them in transit.
+  ENCRYPTION_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  ENCRYPTION_KEY: optional(z.string().refine((v) => [16, 24, 32].includes(Buffer.byteLength(v, 'utf8')), 'must be 16, 24 or 32 characters')),
+  IV_LENGTH: z.coerce.number().int().refine((v) => v === 16, 'must be 16 for AES-CBC').default(16),
   ADMIN_SESSION_IDLE_MINUTES: z.coerce.number().default(30),
   ADMIN_SESSION_MAX_HOURS: z.coerce.number().default(12),
   ADMIN_IP_ALLOWLIST: z.string().default(''),
@@ -41,14 +48,48 @@ const schema = z.object({
   MASTER_OTP_CODE: optional(z.string().regex(/^\d{6}$/, 'must be 6 digits')),
   MASTER_OTP_IDENTIFIERS: z.string().default(''),
   EMAIL_PROVIDER: z.enum(['console', 'ses', 'sendgrid']).default('console'),
-  STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
+  // Where photos, voice notes, selfies and exports are kept. local = this computer (development only);
+  // s3 = Amazon S3 (or another S3-compatible service via S3_ENDPOINT); r2 = Cloudflare R2. Files are always
+  // private: members and staff get short-lived signed links, never a public bucket URL.
+  STORAGE_PROVIDER: z.enum(['local', 's3', 'r2']).default('local'),
   LOCAL_STORAGE_DIR: z.string().default('./.storage'),
+  S3_AWS_REGION: optional(z.string().regex(/^[a-z0-9-]+$/, 'an AWS region, e.g. ap-south-1')),
+  S3_AWS_ACCESS_KEY: optional(z.string().min(16)),
+  S3_AWS_ACCESS_SECRET_KEY: optional(z.string().min(16)),
+  S3_BUCKET_NAME: optional(z.string().regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, 'a valid bucket name')),
+  // Optional: an S3-compatible endpoint (MinIO, Wasabi…). Unset = Amazon S3.
+  S3_ENDPOINT: optional(z.string().url()),
+  // Encryption at rest for every file written (required with s3): AES256 (S3-managed keys) or aws:kms.
+  S3_SERVER_SIDE_ENCRYPTION: optional(z.enum(['AES256', 'aws:kms'])),
+  // Required with aws:kms: the KMS key ID or ARN.
+  S3_KMS_KEY_ID: optional(z.string().min(1)),
+  // Cloudflare R2. R2 encrypts every object at rest (AES-256) itself, so there is no encryption setting.
+  R2_ACCOUNT_ID: optional(z.string().regex(/^[0-9a-f]{32}$/i, 'the 32-character Cloudflare account ID')),
+  R2_ACCESS_KEY_ID: optional(z.string().min(16)),
+  R2_SECRET_ACCESS_KEY: optional(z.string().min(16)),
+  R2_BUCKET_NAME: optional(z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/, 'a valid bucket name')),
+  // Optional: defaults to https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com (set it for an EU jurisdiction bucket).
+  R2_ENDPOINT: optional(z.string().url()),
+  // Largest file the server reads back from the bucket (uploads are checked when processed).
+  STORAGE_MAX_READ_BYTES: z.coerce.number().int().min(1_000_000).default(25_000_000),
   PUSH_PROVIDER: z.enum(['console', 'fcm']).default('console'),
   MODERATION_PROVIDER: z.enum(['manual', 'rekognition']).default('manual'),
   // manual = staff review queue. A vendor (liveness / face match) needs an adapter (D-03).
   VERIFICATION_PROVIDER: z.enum(['manual', 'vendor']).default('manual'),
   // Purchase validation (FR-MON-02). dev = signed test tokens, refused in production; stores = Google Play + App Store.
-  BILLING_PROVIDER: z.enum(['dev', 'stores']).default('dev'),
+  // none = no store purchases (e.g. Razorpay only).
+  BILLING_PROVIDER: z.enum(['dev', 'stores', 'none']).default('dev'),
+  // Razorpay checkout (UPI, cards, netbanking) for plans and packs priced in the admin console. Each payment
+  // buys one period; nothing renews by itself. Keys: Razorpay Dashboard → Account & Settings → API keys;
+  // the webhook secret is the one set on the webhook https://<api>/api/v1/webhooks/razorpay.
+  RAZORPAY_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  RAZORPAY_KEY_ID: optional(z.string().regex(/^rzp_(test|live)_[A-Za-z0-9]+$/, 'a Razorpay key ID (rzp_test_… or rzp_live_…)')),
+  RAZORPAY_KEY_SECRET: optional(z.string().min(16)),
+  RAZORPAY_WEBHOOK_SECRET: optional(z.string().min(12)),
+  // Which apps open Razorpay checkout in the app (comma-separated: android, ios). Store rules for digital
+  // goods apply: Google Play needs user-choice billing enrolment; the App Store generally refuses it.
+  RAZORPAY_IN_APP_PLATFORMS: z.string().default('android').refine((v) => splitList(v).every((x) => ['android', 'ios'].includes(x)), 'comma-separated: android, ios'),
+  RAZORPAY_CHECKOUT_NAME: z.string().min(1).max(60).default('Zuneio'),
   FCM_SERVICE_ACCOUNT_FILE: optional(z.string()),
   ERROR_REPORTER: z.enum(['log', 'webhook']).default('log'),
   ERROR_REPORTER_WEBHOOK_URL: optional(z.string().url()),
@@ -111,6 +152,24 @@ const parsed = schema
     if (e.PUSH_PROVIDER === 'fcm' && !e.FCM_SERVICE_ACCOUNT_FILE) {
       ctx.addIssue({ code: 'custom', path: ['FCM_SERVICE_ACCOUNT_FILE'], message: 'required when PUSH_PROVIDER=fcm' });
     }
+    const need = (keys, why) => {
+      for (const k of keys) if (!e[k]) ctx.addIssue({ code: 'custom', path: [k], message: `required ${why}` });
+    };
+    if (e.STORAGE_PROVIDER === 's3') {
+      need(['S3_AWS_REGION', 'S3_AWS_ACCESS_KEY', 'S3_AWS_ACCESS_SECRET_KEY', 'S3_BUCKET_NAME', 'S3_SERVER_SIDE_ENCRYPTION'], 'when STORAGE_PROVIDER=s3');
+      if (e.S3_SERVER_SIDE_ENCRYPTION === 'aws:kms') need(['S3_KMS_KEY_ID'], 'when S3_SERVER_SIDE_ENCRYPTION=aws:kms');
+    }
+    if (e.STORAGE_PROVIDER === 'r2') need(['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'], 'when STORAGE_PROVIDER=r2');
+    if (e.ENCRYPTION_ENABLED) need(['ENCRYPTION_KEY'], 'when ENCRYPTION_ENABLED=true');
+    // The key from the documentation examples is public.
+    if (e.NODE_ENV === 'production' && e.ENCRYPTION_ENABLED && /^(0123456789abcdef)+$/.test(e.ENCRYPTION_KEY ?? '')) {
+      ctx.addIssue({ code: 'custom', path: ['ENCRYPTION_KEY'], message: 'replace the example key with your own random key in production' });
+    }
+    if (e.RAZORPAY_ENABLED) need(['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET'], 'when RAZORPAY_ENABLED=true');
+    // Test keys take no real money: in production they would hand out plans for free.
+    if (e.NODE_ENV === 'production' && e.RAZORPAY_ENABLED && e.RAZORPAY_KEY_ID?.startsWith('rzp_test_')) {
+      ctx.addIssue({ code: 'custom', path: ['RAZORPAY_KEY_ID'], message: 'must be a live key (rzp_live_…) in production' });
+    }
     if (e.TURN_URLS.trim() && !e.TURN_SECRET) {
       ctx.addIssue({ code: 'custom', path: ['TURN_SECRET'], message: 'required when TURN_URLS is set' });
     }
@@ -140,6 +199,7 @@ export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
 export const iceStunUrls = splitList(env.ICE_STUN_URLS);
 export const turnUrls = splitList(env.TURN_URLS);
+export const razorpayInAppPlatforms = env.RAZORPAY_ENABLED ? splitList(env.RAZORPAY_IN_APP_PLATFORMS) : [];
 export const callsRelayOnly = env.CALLS_RELAY_ONLY ? env.CALLS_RELAY_ONLY === 'true' : isProd;
 
 const proxy = env.TRUST_PROXY;

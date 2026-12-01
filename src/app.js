@@ -1,6 +1,7 @@
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
+import { payloadEncryption } from './middleware/payloadEncryption.js';
 import cookieParser from 'cookie-parser';
 import pinoHttp from 'pino-http';
 import { env, isProd, trustProxy } from './config/env.js';
@@ -42,6 +43,8 @@ export function createApp() {
     cors({
       origin: env.CORS_ORIGINS.split(',').map((o) => o.trim()),
       credentials: true,
+      // Encrypted responses say so, for browser clients.
+      exposedHeaders: ['X-Encrypted'],
     }),
   );
 
@@ -71,8 +74,17 @@ export function createApp() {
 
   if (!isProd && env.STORAGE_PROVIDER === 'local') app.use('/dev-storage', devStorageRouter);
 
-  app.use(express.json({ limit: '100kb' }));
+  app.use(
+    express.json({
+      limit: '100kb',
+      // Payment webhooks are signed over the exact bytes sent.
+      verify: (req, _res, buf) => {
+        if (req.originalUrl.startsWith('/api/v1/webhooks/')) req.rawBody = buf;
+      },
+    }),
+  );
   app.use(cookieParser());
+  app.use(payloadEncryption);
 
   app.use('/api/v1', apiRouter);
   app.use('/admin/v1', adminRouter);

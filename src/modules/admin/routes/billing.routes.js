@@ -47,6 +47,8 @@ function productView(x) {
     creditType: x.credit_type,
     creditQuantity: x.credit_quantity,
     creditValidMonths: x.credit_valid_months,
+    // Razorpay products only; the stores set their own prices.
+    price: x.price_minor != null ? { amountMinor: x.price_minor, currency: x.currency } : null,
     active: x.is_activated,
   };
 }
@@ -112,14 +114,21 @@ billingAdminRouter.patch('/billing/plans/:id', canConfigure, async (req, res) =>
   ok(res, planView(p));
 });
 
+/** Razorpay prices, in the currency's smallest unit (paise for INR). Razorpay's minimum is 100 (₹1). */
+const price = z.object({ amountMinor: z.number().int().min(100).max(100_000_000), currency: z.string().regex(/^[A-Z]{3}$/).default('INR') });
+const productPlatform = z.enum(['google_play', 'app_store', 'dev', 'razorpay']);
+
 billingAdminRouter.post('/billing/products', canConfigure, async (req, res) => {
   const b = parse(
     z.discriminatedUnion('kind', [
-      z.object({ kind: z.literal('subscription'), platform: z.enum(['google_play', 'app_store', 'dev']), storeProductId: z.string().regex(/^[A-Za-z0-9._-]{3,120}$/), planId: idParam, billingPeriod: z.enum(['P1W', 'P1M', 'P3M', 'P6M', 'P1Y']) }),
-      z.object({ kind: z.literal('consumable'), platform: z.enum(['google_play', 'app_store', 'dev']), storeProductId: z.string().regex(/^[A-Za-z0-9._-]{3,120}$/), creditType: z.enum(['boost', 'super_like']), creditQuantity: z.number().int().min(1).max(100), creditValidMonths: z.number().int().min(1).max(24).default(12) }),
+      z.object({ kind: z.literal('subscription'), platform: productPlatform, storeProductId: z.string().regex(/^[A-Za-z0-9._-]{3,120}$/), planId: idParam, billingPeriod: z.enum(['P1W', 'P1M', 'P3M', 'P6M', 'P1Y']), price: price.optional() }),
+      z.object({ kind: z.literal('consumable'), platform: productPlatform, storeProductId: z.string().regex(/^[A-Za-z0-9._-]{3,120}$/), creditType: z.enum(['boost', 'super_like']), creditQuantity: z.number().int().min(1).max(100), creditValidMonths: z.number().int().min(1).max(24).default(12), price: price.optional() }),
     ]),
     req.body,
   );
+  if (b.platform === 'razorpay' && !b.price) throw badRequest('BILLING_PRICE_REQUIRED', 'Razorpay products need a price');
+  if (b.platform !== 'razorpay' && b.price) throw badRequest('BILLING_PRICE_FROM_STORE', 'Store products take their price from the store');
+  const priced = b.price ? { price_minor: b.price.amountMinor, currency: b.price.currency } : {};
   if (b.kind === 'subscription') {
     const plan = await prisma.tbl_subscription_plan.findUnique({ where: { plan_id: b.planId } });
     if (!plan) throw notFound();
@@ -131,8 +140,8 @@ billingAdminRouter.post('/billing/products', canConfigure, async (req, res) => {
   const x = await prisma.tbl_store_product.create({
     data:
       b.kind === 'subscription'
-        ? { kind: b.kind, platform: b.platform, store_product_id: b.storeProductId, plan_id: b.planId, billing_period: b.billingPeriod, created_by: req.admin.admin_id }
-        : { kind: b.kind, platform: b.platform, store_product_id: b.storeProductId, credit_type: b.creditType, credit_quantity: b.creditQuantity, credit_valid_months: b.creditValidMonths, created_by: req.admin.admin_id },
+        ? { kind: b.kind, platform: b.platform, store_product_id: b.storeProductId, plan_id: b.planId, billing_period: b.billingPeriod, created_by: req.admin.admin_id, ...priced }
+        : { kind: b.kind, platform: b.platform, store_product_id: b.storeProductId, credit_type: b.creditType, credit_quantity: b.creditQuantity, credit_valid_months: b.creditValidMonths, created_by: req.admin.admin_id, ...priced },
   });
   await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: 'billing.product_created', objectType: 'product', objectId: x.product_id, metadata: { storeProductId: b.storeProductId, platform: b.platform }, req });
   ok(res, productView(x), 201);
@@ -140,11 +149,17 @@ billingAdminRouter.post('/billing/products', canConfigure, async (req, res) => {
 
 billingAdminRouter.patch('/billing/products/:id', canConfigure, async (req, res) => {
   const id = parse(idParam, req.params.id);
-  const { active } = parse(z.object({ active: z.boolean() }), req.body);
-  const x = await prisma.tbl_store_product.update({ where: { product_id: id }, data: { is_activated: active } }).catch(() => {
-    throw notFound();
+  const b = parse(z.object({ active: z.boolean().optional(), price: price.optional() }).refine((v) => v.active !== undefined || v.price, 'nothing to change'), req.body);
+  const current = await prisma.tbl_store_product.findUnique({ where: { product_id: id } });
+  if (!current) throw notFound();
+  if (b.price && current.platform !== 'razorpay') throw badRequest('BILLING_PRICE_FROM_STORE', 'Store products take their price from the store');
+  // A new price applies to orders made from now on; payments already made keep what they paid.
+  const x = await prisma.tbl_store_product.update({
+    where: { product_id: id },
+    data: { ...(b.active !== undefined ? { is_activated: b.active } : {}), ...(b.price ? { price_minor: b.price.amountMinor, currency: b.price.currency } : {}) },
   });
-  await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: active ? 'billing.product_enabled' : 'billing.product_disabled', objectType: 'product', objectId: id, req });
+  if (b.active !== undefined) await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: b.active ? 'billing.product_enabled' : 'billing.product_disabled', objectType: 'product', objectId: id, req });
+  if (b.price) await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: 'billing.product_price_changed', objectType: 'product', objectId: id, metadata: { from: current.price_minor, to: b.price.amountMinor, currency: b.price.currency }, req });
   ok(res, productView(x));
 });
 

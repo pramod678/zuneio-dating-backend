@@ -3,7 +3,8 @@ import { logger } from '../../common/logger.js';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../../common/errors.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
-import { billingProvider } from '../../providers/index.js';
+import { billingProvider, razorpay } from '../../providers/index.js';
+import { env } from '../../config/env.js';
 import { notify } from '../notifications/notifications.service.js';
 
 /**
@@ -59,6 +60,8 @@ export const MANAGE_URLS = {
   google_play: 'https://play.google.com/store/account/subscriptions',
   app_store: 'https://apps.apple.com/account/subscriptions',
   dev: null,
+  // Razorpay plans don't renew, so there is nothing to cancel.
+  razorpay: null,
 };
 
 /** Plan benefits are stored as JSON; anything missing falls back to the free tier. */
@@ -191,8 +194,9 @@ export async function memberCatalogue(platform) {
   });
   const packs = await prisma.tbl_store_product.findMany({ where: { is_activated: true, kind: 'consumable', ...(platform ? { platform } : {}) }, orderBy: { product_id: 'asc' } });
   return {
-    // The store shows the real price, renewal terms and trial before purchase (SRS §3.7).
-    pricesFromStore: true,
+    // The store shows the real price, renewal terms and trial before purchase (SRS §3.7). Razorpay
+    // products carry their price here, and checkout shows it again before payment.
+    pricesFromStore: platform !== 'razorpay',
     // Plan cards list what a plan adds on top of these.
     free: { features: await freeFeatures() },
     plans: plans
@@ -203,11 +207,14 @@ export async function memberCatalogue(platform) {
         description: p.description,
         tier: p.tier,
         benefits: planEntitlements(p.entitlements),
-        products: p.products.map((x) => ({ productId: x.store_product_id, platform: x.platform, billingPeriod: x.billing_period })),
+        products: p.products.map((x) => ({ productId: x.store_product_id, platform: x.platform, billingPeriod: x.billing_period, ...priceOf(x) })),
       })),
-    packs: packs.map((x) => ({ productId: x.store_product_id, platform: x.platform, creditType: x.credit_type, quantity: x.credit_quantity })),
+    packs: packs.map((x) => ({ productId: x.store_product_id, platform: x.platform, creditType: x.credit_type, quantity: x.credit_quantity, ...priceOf(x) })),
   };
 }
+
+/** Razorpay products: `price: { amountMinor, currency }` (smallest unit, e.g. paise). */
+const priceOf = (x) => (x.price_minor != null && x.currency ? { price: { amountMinor: x.price_minor, currency: x.currency } } : {});
 
 // ─────────────────────────────────────────────── Purchases (FR-MON-02/04)
 
@@ -222,6 +229,10 @@ export async function verifyPurchase(user, { platform, productId, purchaseToken 
 
   const v = await billingProvider.verify({ platform, storeProductId: productId, purchaseToken, billingPeriod: product.billing_period });
   if (['refunded', 'revoked'].includes(v.status)) throw badRequest('BILLING_PURCHASE_NOT_ACTIVE', 'This purchase was refunded or cancelled by the store');
+  // Razorpay orders name the member they were made for.
+  if (v.accountRef && v.accountRef !== String(user.user_id)) {
+    throw conflict('BILLING_OWNED_BY_OTHER_ACCOUNT', 'This payment belongs to another Zuneio account. Sign in to that account to use it.');
+  }
 
   const owner = await prisma.tbl_payment_transaction.findUnique({ where: { platform_store_transaction_id: { platform, store_transaction_id: v.storeTransactionId } } });
   if (owner && owner.user_id !== user.user_id) {
@@ -240,6 +251,14 @@ export async function verifyPurchase(user, { platform, productId, purchaseToken 
       const existing = await tx.tbl_user_subscription.findUnique({ where: { platform_original_transaction_id: { platform, original_transaction_id: v.originalTransactionId } } });
       if (existing && existing.user_id !== user.user_id) {
         throw conflict('BILLING_OWNED_BY_OTHER_ACCOUNT', 'This subscription belongs to another Zuneio account. Sign in to that account to use it.');
+      }
+      if (!existing && !v.willRenew && v.expiresAt) {
+        // A one-off period (Razorpay) bought while the same plan is still running starts when that ends.
+        const running = await tx.tbl_user_subscription.findFirst({
+          where: { user_id: user.user_id, plan_id: product.plan_id, platform, status: 'active', expires_at: { gt: now } },
+          orderBy: { expires_at: 'desc' },
+        });
+        if (running) v.expiresAt = new Date(running.expires_at.getTime() + (v.expiresAt.getTime() - v.purchasedAt.getTime()));
       }
       const data = {
         plan_id: product.plan_id,
@@ -302,6 +321,59 @@ export async function restorePurchases(user, { platform, purchases }, req) {
     }
   }
   return results;
+}
+
+// ─────────────────────────────────────────────── Razorpay checkout
+
+
+/**
+ * Creates the Razorpay order the app opens checkout with. The amount comes from the product (admin
+ * console), never from the app, and the order names the member so nobody else can claim the payment.
+ */
+export async function createRazorpayOrder(user, productId) {
+  if (!env.RAZORPAY_ENABLED) throw new AppError(503, 'BILLING_PAYMENTS_UNAVAILABLE', 'Payments aren’t available right now. Please try again later.');
+  const product = await prisma.tbl_store_product.findUnique({ where: { platform_store_product_id: { platform: 'razorpay', store_product_id: productId } }, include: { plan: true } });
+  const sellable = product?.is_activated && product.price_minor > 0 && product.currency && (product.kind === 'consumable' || (product.plan?.is_activated && product.plan.plan_key !== FREE_PLAN_KEY));
+  if (!sellable) throw badRequest('BILLING_UNKNOWN_PRODUCT', 'This product isn’t available');
+  const description =
+    product.kind === 'subscription'
+      ? `${product.plan.name} · ${{ P1W: '1 week', P1M: '1 month', P3M: '3 months', P6M: '6 months', P1Y: '1 year' }[product.billing_period] ?? product.billing_period}`
+      : `${product.credit_quantity} ${product.credit_type === 'boost' ? 'Boosts' : 'Super Likes'}`;
+  const order = await razorpay.createOrder({
+    amountMinor: product.price_minor,
+    currency: product.currency,
+    receipt: `zu_${user.user_id}_${Date.now().toString(36)}`.slice(0, 40),
+    notes: { userId: String(user.user_id), storeProductId: productId },
+  });
+  // The member's own phone number fills in checkout's contact field, so they don't type it again.
+  const prefill = user.phone_e164 ? { contact: user.phone_e164 } : {};
+  return { orderId: order.id, keyId: razorpay.keyId(), amountMinor: order.amount, currency: order.currency, name: env.RAZORPAY_CHECKOUT_NAME, description, productId, prefill };
+}
+
+/**
+ * Razorpay webhook `payment.captured`: records a payment the app never confirmed (closed during
+ * checkout, lost connection). The webhook's signature was checked, and the payment is fetched from
+ * Razorpay again; recording is idempotent, so a payment the app already confirmed is left as it is.
+ */
+export async function fulfilRazorpayPayment(orderId, paymentId) {
+  const order = await razorpay.request('GET', `/orders/${orderId}`);
+  const userId = /^\d+$/.test(order.notes?.userId ?? '') ? BigInt(order.notes.userId) : null;
+  const user = userId && (await prisma.tbl_user_master.findUnique({ where: { user_id: userId }, select: { user_id: true } }));
+  if (!user || !order.notes?.storeProductId) {
+    logger.warn({ orderId }, 'razorpay payment for an unknown member or product');
+    return { applied: false };
+  }
+  try {
+    const r = await verifyPurchase(user, { platform: 'razorpay', productId: order.notes.storeProductId, purchaseToken: `${orderId}:${paymentId}:${razorpay.checkoutSignature(orderId, paymentId)}` });
+    return { applied: r.recorded };
+  } catch (err) {
+    // Refunded since, or the product was switched off: nothing to grant; Razorpay must not retry.
+    if (err instanceof AppError && err.status < 500) {
+      logger.warn({ orderId, code: err.code }, 'razorpay payment not recorded');
+      return { applied: false };
+    }
+    throw err;
+  }
 }
 
 // ─────────────────────────────────────────────── Store notifications and reconciliation (FR-MON-03)
@@ -468,7 +540,7 @@ export async function memberBilling(userId) {
   return {
     ...e,
     credits,
-    activeBoost: boost ? { endsAt: boost.ends_at } : null,
+    activeBoost: boost ? { startedAt: boost.started_at, endsAt: boost.ends_at } : null,
     incognito: Boolean(vis?.incognito_until && vis.incognito_until > now),
     subscriptions: history.map(subscriptionView),
   };
