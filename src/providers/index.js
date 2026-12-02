@@ -7,6 +7,7 @@
  *   storage.createUploadUrl({ key, mimeType, maxBytes }) -> { url, method, headers }
  *   storage.read(key) / storage.write(key, buf) / storage.remove(key)
  *   storage.createDownloadUrl(key, ttlSeconds, { contentType?, fileName? }) -> string
+ *   storage.createPublicUrl(key) -> string (bucket's public domain when set; only media/ and masters/ keys)
  *   push.send({ userId, tokens, title, body, data })    -> Promise<void>
  *   moderation.checkImage(buffer)                       -> { decision: 'approve'|'review'|'reject', labels }
  *   errorReporter.capture(err, context)                 -> void (never throws)
@@ -73,6 +74,7 @@ const STORAGE = {
       secretAccessKey: env.R2_SECRET_ACCESS_KEY,
       // R2 encrypts every object at rest itself and rejects the SSE header.
       sse: null,
+      publicUrl: env.R2_PUBLIC_URL,
       maxReadBytes: env.STORAGE_MAX_READ_BYTES,
     }),
 };

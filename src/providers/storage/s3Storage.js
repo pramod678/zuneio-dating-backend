@@ -1,5 +1,8 @@
 import { encodeKey, presignUrl, signedHeaders, uriEncode } from './sigv4.js';
 
+// The only folders that may be linked through the bucket's public domain.
+const PUBLIC_KEY = /^(media|masters)\//;
+
 /**
  * Private object storage on Amazon S3 or Cloudflare R2 (STORAGE_PROVIDER=s3 | r2), behind the same
  * interface as the local development store (see providers/index.js). Members upload straight to the
@@ -10,7 +13,7 @@ import { encodeKey, presignUrl, signedHeaders, uriEncode } from './sigv4.js';
  * the key from the environment), and an upload link only works with that header, so nothing lands
  * unencrypted. R2 encrypts every object with AES-256 itself and takes no header.
  */
-export function createS3Storage({ name, endpoint, bucket, region, accessKeyId, secretAccessKey, pathStyle, sse, kmsKeyId, maxReadBytes, fetchImpl = (...a) => fetch(...a) }) {
+export function createS3Storage({ name, endpoint, bucket, region, accessKeyId, secretAccessKey, pathStyle, sse, kmsKeyId, maxReadBytes, publicUrl, fetchImpl = (...a) => fetch(...a) }) {
   const base = new URL(endpoint);
   // Path style: https://endpoint/bucket/key (R2, MinIO). Virtual hosted: https://bucket.endpoint/key (AWS).
   const origin = pathStyle ? base.origin : `${base.protocol}//${bucket}.${base.host}`;
@@ -57,8 +60,18 @@ export function createS3Storage({ name, endpoint, bucket, region, accessKeyId, s
       return presignUrl({ method: 'GET', origin, path: objectPath(key), query, expiresIn: Math.min(ttlSeconds, 604_800), ...creds });
     },
 
+    /** A permanent link on the bucket's public domain; a signed link without one, or for any other folder. */
+    createPublicUrl(key) {
+      objectPath(key); // refuses bad keys
+      if (!publicUrl || !PUBLIC_KEY.test(key)) return this.createDownloadUrl(key);
+      return `${publicUrl.replace(/\/+$/, '')}/${encodeKey(key)}`;
+    },
+
     async write(key, buffer) {
-      const res = await send('PUT', key, { body: buffer, headers: { 'content-type': 'application/octet-stream', 'content-length': String(buffer.length), ...sseHeaders } });
+      // Public links can't override these the way signed links do.
+      const type = key.endsWith('.jpg') ? 'image/jpeg' : 'application/octet-stream';
+      const cache = PUBLIC_KEY.test(key) ? { 'cache-control': 'public, max-age=3600' } : {};
+      const res = await send('PUT', key, { body: buffer, headers: { 'content-type': type, ...cache, 'content-length': String(buffer.length), ...sseHeaders } });
       if (!res.ok) throw await failure('write', key, res);
     },
 

@@ -29,6 +29,11 @@ export const localStorage = {
     return `${env.PUBLIC_BASE_URL}/dev-storage/file/${token}`;
   },
 
+  /** The local store has no public domain. */
+  createPublicUrl(key) {
+    return this.createDownloadUrl(key);
+  },
+
   verifyToken(token, op) {
     const claims = jwt.verify(token, env.MEDIA_URL_SECRET);
     if (claims.op !== op) throw new Error('Wrong token operation');

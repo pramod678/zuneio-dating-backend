@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import sharp from 'sharp';
 import ngeohash from 'ngeohash';
 import { PrismaClient } from '@prisma/client';
-import { localStorage } from '../src/providers/storage/localStorage.js';
+import { storage } from '../src/providers/index.js';
 import { pick, portraitSvg, sceneSvg, seededRandom } from './demo-art.js';
 
 const prisma = new PrismaClient();
@@ -79,7 +79,7 @@ const recently = (rng) => new Date(Date.now() - Math.floor(rng() * 72) * 3_600_0
 async function storePhoto(svg, order) {
   const buffer = await sharp(Buffer.from(svg)).jpeg({ quality: 82, mozjpeg: true }).toBuffer();
   const key = `media/demo/${crypto.randomUUID()}.jpg`;
-  await localStorage.write(key, buffer);
+  await storage.write(key, buffer);
   return {
     quarantine_key: `quarantine/demo/${crypto.randomUUID()}`,
     public_key: key,
@@ -146,7 +146,7 @@ async function main() {
       const live = existing.media.filter((m) => !m.is_deleted);
       if (live.length && live.every((m) => m.size_bytes <= 1)) {
         await prisma.tbl_profile_media.updateMany({ where: { media_id: { in: live.map((m) => m.media_id) } }, data: { is_deleted: true } });
-        for (const m of live) if (m.public_key) await localStorage.remove(m.public_key);
+        for (const m of live) if (m.public_key) await storage.remove(m.public_key);
         const photos = await photosFor(rng, i, existing.profile.gender, existing.interests.map((x) => x.interest));
         await prisma.tbl_profile_media.createMany({ data: photos.map((p) => ({ ...p, user_id: existing.user_id })) });
         counts.newPhotos += 1;

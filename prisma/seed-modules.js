@@ -39,7 +39,7 @@ import { ROLES } from '../src/modules/admin/permissions.js';
 import { notify } from '../src/modules/notifications/notifications.service.js';
 import { closeQueue } from '../src/jobs/queue.js';
 import { devPurchaseToken } from '../src/providers/billing/devBilling.js';
-import { localStorage } from '../src/providers/storage/localStorage.js';
+import { storage } from '../src/providers/index.js';
 import { portraitSvg, seededRandom } from './demo-art.js';
 
 class Stop extends Error {}
@@ -529,7 +529,7 @@ async function safety(you, cast_, staff) {
   if (reviewee && !(await prisma.tbl_profile_media.count({ where: { user_id: reviewee.user_id, moderation_status: 'pending_review' } }))) {
     const jpeg = await demoJpeg(4_242 * Number(reviewee.user_id), reviewee.profile.gender);
     const key = `media/demo/${crypto.randomUUID()}.jpg`;
-    await localStorage.write(key, jpeg);
+    await storage.write(key, jpeg);
     const order = await prisma.tbl_profile_media.count({ where: { user_id: reviewee.user_id, is_deleted: false } });
     await prisma.tbl_profile_media.create({
       data: {

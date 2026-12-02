@@ -5,6 +5,16 @@ const optional = (type) => z.preprocess((v) => (v === '' ? undefined : v), type.
 const splitList = (v) => v.split(',').map((x) => x.trim()).filter(Boolean);
 const iceUrls = (scheme) => (v) => splitList(v).every((u) => scheme.test(u));
 
+// Musix Digital's name for the storage setting (LOCAL | R2 | S3, any case) is the same setting as STORAGE_PROVIDER.
+const input = { ...process.env };
+const documentProvider = input.DOCUMENT_UPLOAD_PROVIDER?.trim().toLowerCase();
+const storageProvider = input.STORAGE_PROVIDER?.trim().toLowerCase();
+if (documentProvider && storageProvider && documentProvider !== storageProvider) {
+  console.error('Invalid environment configuration:\n  DOCUMENT_UPLOAD_PROVIDER: differs from STORAGE_PROVIDER; set only one of them');
+  process.exit(1);
+}
+if (documentProvider) input.STORAGE_PROVIDER = documentProvider;
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().default(4000),
@@ -84,6 +94,9 @@ const schema = z.object({
   R2_BUCKET_NAME: optional(z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/, 'a valid bucket name')),
   // Optional: defaults to https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com (set it for an EU jurisdiction bucket).
   R2_ENDPOINT: optional(z.string().url()),
+  // Optional: the public custom domain connected to R2_BUCKET_NAME. Approved profile photos and admin images then
+  // use <R2_PUBLIC_URL>/<key>; everything else keeps signed links. Unset = signed links for all files.
+  R2_PUBLIC_URL: optional(z.url({ protocol: /^https?$/ })),
   // Largest file the server reads back from the bucket (uploads are checked when processed).
   STORAGE_MAX_READ_BYTES: z.coerce.number().int().min(1_000_000).default(25_000_000),
   PUSH_PROVIDER: z.enum(['console', 'fcm']).default('console'),
@@ -210,7 +223,7 @@ const parsed = schema
       ctx.addIssue({ code: 'custom', path: ['MASTER_OTP_IDENTIFIERS'], message: 'required in production when MASTER_OTP_CODE is set' });
     }
   })
-  .safeParse(process.env);
+  .safeParse(input);
 if (!parsed.success) {
   console.error('Invalid environment configuration:');
   for (const issue of parsed.error.issues) console.error(`  ${issue.path.join('.')}: ${issue.message}`);

@@ -14,7 +14,7 @@ export const ICONS = JSON.parse(readFileSync(new URL('./icons.json', import.meta
 const ICON_KEYS = ICONS.map((i) => i.key);
 
 /** Signed URL for a master photo; null when there is none. */
-export const masterImageUrl = (key) => (key ? storage.createDownloadUrl(key) : null);
+export const masterImageUrl = (key) => (key ? storage.createPublicUrl(key) : null);
 
 /**
  * Master data (reference lists) behind one admin interface. Each master describes its fields,

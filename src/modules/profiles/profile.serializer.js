@@ -16,8 +16,9 @@ export const PUBLIC_PROFILE_INCLUDE = {
   },
 };
 
+/** For approved photos: uses the bucket's public domain when there is one. */
 export function photoUrl(media) {
-  return storage.createDownloadUrl(media.public_key);
+  return storage.createPublicUrl(media.public_key);
 }
 
 /**
@@ -64,6 +65,7 @@ export function ownMedia(m) {
     status: m.moderation_status,
     rejectionReason: m.rejection_reason,
     order: m.display_order,
-    url: m.public_key ? photoUrl(m) : null,
+    // Photos still in review or rejected are never given a public link.
+    url: m.public_key ? (m.moderation_status === 'approved' ? photoUrl(m) : storage.createDownloadUrl(m.public_key)) : null,
   };
 }
