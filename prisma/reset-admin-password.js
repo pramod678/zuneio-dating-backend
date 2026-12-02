@@ -3,9 +3,9 @@
  * clears failed attempts and lockout, and signs out its existing sessions.
  * MFA enrolment is left unchanged. Usage: npm run admin:reset-password
  */
-import bcrypt from 'bcryptjs';
 import { PrismaClient } from '@prisma/client';
 import { audit } from '../src/common/audit.js';
+import { hashPassword } from '../src/modules/admin/password.js';
 
 const prisma = new PrismaClient();
 
@@ -21,7 +21,7 @@ async function main() {
   await prisma.$transaction([
     prisma.tbl_admin_user.update({
       where: { admin_id: admin.admin_id },
-      data: { password_hash: await bcrypt.hash(password, 12), failed_attempts: 0, locked_until: null, updated_date: new Date() },
+      data: { password_hash: await hashPassword(password), failed_attempts: 0, locked_until: null, updated_date: new Date() },
     }),
     prisma.tbl_admin_session.updateMany({ where: { admin_id: admin.admin_id, revoked_at: null }, data: { revoked_at: new Date() } }),
   ]);

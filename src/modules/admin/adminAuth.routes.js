@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import bcrypt from 'bcryptjs';
 import { authenticator } from 'otplib';
 import { env, isProd } from '../../config/env.js';
 import { prisma } from '../../common/prisma.js';
@@ -13,13 +12,14 @@ import { consume } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { ADMIN_COOKIE, adminSession, requireMfa } from '../../middleware/adminAuth.js';
-import { passwordProblem } from './password.js';
+import { hashPassword, passwordProblem, verifyPassword } from './password.js';
 
 authenticator.options = { window: 1 };
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
-// Constant-time-ish path for unknown emails so response timing does not reveal accounts.
-const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 12);
+// Unknown emails still pay for one Argon2id verification, so response timing does not reveal accounts.
+let dummyHash;
+const dummyHashOnce = () => (dummyHash ??= hashPassword('not-a-real-password'));
 
 const cookieOptions = () => ({
   httpOnly: true,
@@ -52,13 +52,14 @@ adminAuthRouter.post('/login', async (req, res) => {
   const admin = await prisma.tbl_admin_user.findUnique({ where: { email: email.toLowerCase() } });
   const invalid = unauthorized('ADMIN_INVALID_CREDENTIALS', 'Email or password is incorrect');
   if (!admin || admin.status !== 'active' || admin.is_deleted) {
-    await bcrypt.compare(password, DUMMY_HASH);
+    await verifyPassword(password, await dummyHashOnce());
     throw invalid;
   }
   if (admin.locked_until && admin.locked_until > new Date()) {
     throw forbidden('ADMIN_LOCKED', 'This account is temporarily locked after failed attempts');
   }
-  if (!(await bcrypt.compare(password, admin.password_hash))) {
+  const check = await verifyPassword(password, admin.password_hash);
+  if (!check.ok) {
     const failed = admin.failed_attempts + 1;
     await prisma.tbl_admin_user.update({
       where: { admin_id: admin.admin_id },
@@ -70,7 +71,11 @@ adminAuthRouter.post('/login', async (req, res) => {
 
   const token = randomToken(32);
   await prisma.$transaction([
-    prisma.tbl_admin_user.update({ where: { admin_id: admin.admin_id }, data: { failed_attempts: 0, locked_until: null } }),
+    prisma.tbl_admin_user.update({
+      where: { admin_id: admin.admin_id },
+      // Legacy bcrypt (or weaker Argon2) hashes are upgraded transparently on a correct password.
+      data: { failed_attempts: 0, locked_until: null, ...(check.needsRehash ? { password_hash: await hashPassword(password) } : {}) },
+    }),
     prisma.tbl_admin_session.create({
       data: {
         admin_id: admin.admin_id,
@@ -134,18 +139,18 @@ adminAuthRouter.post('/mfa/verify', async (req, res) => {
 adminAuthRouter.post('/password', requireMfa, async (req, res) => {
   const { currentPassword, newPassword } = parse(z.object({ currentPassword: z.string().min(1).max(200), newPassword: z.string().max(200) }), req.body);
   await consume(`admin:password:${req.admin.admin_id}`, 5, 900, 'ADMIN_PASSWORD_RATE_LIMITED', 'Too many attempts. Try again later.');
-  if (!(await bcrypt.compare(currentPassword, req.admin.password_hash))) {
+  if (!(await verifyPassword(currentPassword, req.admin.password_hash)).ok) {
     await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: 'admin.password_change_failed', req });
     throw badRequest('ADMIN_CURRENT_PASSWORD_INVALID', 'Your current password is incorrect');
   }
   const problem = passwordProblem(newPassword, req.admin.email);
   if (problem) throw badRequest('ADMIN_WEAK_PASSWORD', problem);
-  if (await bcrypt.compare(newPassword, req.admin.password_hash)) throw badRequest('ADMIN_PASSWORD_REUSED', 'Choose a password you have not used here');
+  if ((await verifyPassword(newPassword, req.admin.password_hash)).ok) throw badRequest('ADMIN_PASSWORD_REUSED', 'Choose a password you have not used here');
 
   await prisma.$transaction([
     prisma.tbl_admin_user.update({
       where: { admin_id: req.admin.admin_id },
-      data: { password_hash: await bcrypt.hash(newPassword, 12), must_change_password: false, password_changed_at: new Date() },
+      data: { password_hash: await hashPassword(newPassword), must_change_password: false, password_changed_at: new Date() },
     }),
     prisma.tbl_admin_session.updateMany({
       where: { admin_id: req.admin.admin_id, revoked_at: null, admin_session_id: { not: req.adminSession.admin_session_id } },

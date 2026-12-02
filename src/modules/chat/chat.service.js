@@ -18,6 +18,8 @@ import { decryptBody, messageContext } from './message.codec.js';
 import { callOutcome, callSummary, durationSeconds } from '../calls/call.format.js';
 import { assertMediaAllowed, attachmentView, createAttachment, readyAttachment, resolveGif } from './chat.media.js';
 import { hasFeature, requireFeature } from '../billing/billing.service.js';
+import * as dates from './chat.dates.js';
+import { activeNow, activeStatusOn } from './presence.js';
 
 /** FR-MSG-10: a fixed set, so reactions can't carry their own messages. */
 export const REACTIONS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
@@ -26,8 +28,9 @@ export const REACTIONS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
 export const messageInclude = {
   call: true,
   attachment: true,
+  date_plan: true,
   reactions: { orderBy: { created_date: 'asc' } },
-  reply_to: { include: { call: true } },
+  reply_to: { include: { call: true, date_plan: true } },
   stars: { select: { user_id: true } },
 };
 
@@ -37,7 +40,7 @@ export const visibleTo = (meId) => ({ is_deleted: false, NOT: { hidden_for_user_
 const memberCard = {
   include: {
     profile: true,
-    preference: { select: { read_receipts_enabled: true } },
+    preference: { select: { read_receipts_enabled: true, show_active_status: true } },
     media: { where: { is_deleted: false, moderation_status: 'approved' }, orderBy: { display_order: 'asc' }, take: 1 },
   },
 };
@@ -81,6 +84,8 @@ export function snippet(m, viewerId) {
       return 'GIF';
     case 'voice':
       return '🎤 Voice message';
+    case 'date':
+      return dates.dateSnippet(m.date_plan);
     default:
       return text;
   }
@@ -103,6 +108,7 @@ export function messageView(m, viewerId, receipts) {
       body: null,
       attachment: null,
       gif: null,
+      date: null,
       replyTo: null,
       reactions: [],
       call: null,
@@ -126,13 +132,17 @@ export function messageView(m, viewerId, receipts) {
     clientMessageId: mine ? m.client_message_id : null,
     kind,
     // Text, a photo caption, or null (voice notes, GIFs, photos without a caption).
-    body: m.call ? callSummary(m.call, viewerId) : kind === 'text' ? decryptBody(m) : decryptBody(m) || null,
+    body: m.call ? callSummary(m.call, viewerId) : kind === 'date' ? null : kind === 'text' ? decryptBody(m) : decryptBody(m) || null,
     attachment: kind === 'photo' || kind === 'voice' ? attachmentView(m.attachment, mine) : null,
     gif: kind === 'gif' ? m.gif : null,
+    // "Plan a date" card: activity, time, place, and whether it was accepted (see chat.dates.js).
+    date: kind === 'date' && m.date_plan ? dates.dateView(m.date_plan, m.conversation_id) : null,
     replyTo: m.reply_to && !m.reply_to.unsent_at
       ? { messageId: m.reply_to.message_id.toString(), mine: m.reply_to.sender_user_id === viewerId, kind: m.reply_to.kind, preview: snippet(m.reply_to, viewerId)?.slice(0, 120) ?? null }
       : null,
     reactions: reactionsView(m.reactions, viewerId),
+    // A like note carried into the chat: what it was about ("Liked your photo" with the photo).
+    likedItem: likedItemOnMessage(m.liked_item),
     forwarded: Boolean(m.forwarded),
     starred: (m.stars ?? []).some((x) => x.user_id === viewerId),
     // Set on call entries ("Missed video call"); the app draws these as call rows, not bubbles.
@@ -144,6 +154,12 @@ export function messageView(m, viewerId, receipts) {
     // Recipient-side safety warning (FR-SAFE-10); the sender is never told a message was flagged.
     warning: mine || m.call ? null : warningFor(m.safety_flags),
   };
+}
+
+function likedItemOnMessage(item) {
+  if (!item?.type) return null;
+  if (item.type === 'photo') return item.key ? { type: 'photo', url: photoUrl({ public_key: item.key }) } : null;
+  return { type: 'prompt', prompt: item.prompt ?? null, answer: item.answer ?? null };
 }
 
 function memberView(u) {
@@ -236,6 +252,9 @@ export async function listConversations(meId, { cursor, limit }) {
   ]);
   const unreadBy = new Map(unread.map((u) => [u.conversation_id, u._count._all]));
   if (ids.length) await markDelivered(meId, ids);
+  // "Active now" only between members who both show it.
+  const shown = visible.map((c) => sides(c, meId)).filter(({ me, other }) => activeStatusOn(me, other)).map(({ other }) => other.user_id);
+  const active = await activeNow(shown);
 
   return {
     unreadTotal,
@@ -252,6 +271,7 @@ export async function listConversations(meId, { cursor, limit }) {
         lastMessage: view && { messageId: view.messageId, mine: view.mine, kind: view.kind, preview: snippet(lastMessage, meId)?.slice(0, 140) ?? null, createdAt: view.createdAt, status: view.status },
         unreadCount: unreadBy.get(c.conversation_id) ?? 0,
         muted: c.muted_user_ids.includes(meId),
+        activeNow: active.has(other.user_id.toString()),
         lastActivityAt: c.last_message_at,
       };
     }),
@@ -281,6 +301,7 @@ export async function getMessages(meId, conversationId, { before, after, limit }
       user: memberView(other),
       muted: conv.muted_user_ids.includes(meId),
       readReceipts: receipts,
+      activeNow: activeStatusOn(me, other) && (await activeNow([other.user_id])).size > 0,
       matchedAt: conv.match.matched_at,
     },
     nextCursor: page.nextCursor,
@@ -521,3 +542,10 @@ export async function signalTyping(meId, conversationId) {
   if (fresh) emitToUser(other.user_id, 'conversation:typing', { conversationId: conversationId.toString(), userId: meId.toString() });
   return { sent: Boolean(fresh) };
 }
+
+/** Helpers the "Plan a date" module reuses, so a date card is sent exactly like any message. */
+const messaging = { participantView, receiptsFor, findByClientId, messageView, messageInclude, enforceSendLimits, deliverNewMessage };
+
+export const proposeDate = (user, conversationId, input) => dates.proposeDate(user, conversationId, input, messaging);
+export const respondToDate = (meId, conversationId, planId, response) => dates.respondToDate(meId, conversationId, planId, response, messaging);
+export const cancelDate = (meId, conversationId, planId) => dates.cancelDate(meId, conversationId, planId, messaging);

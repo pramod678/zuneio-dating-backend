@@ -13,6 +13,7 @@ import { callsForExport, endCallsForUser } from '../calls/calls.service.js';
 import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { ownLifestyle } from '../masters/lookups.service.js';
 import { notify } from '../notifications/notifications.service.js';
+import { noteText } from '../discovery/likeNotes.js';
 import { consumeOtp, identifierField, normalizeIdentifier, requestOtp, riskSubject } from '../auth/auth.service.js';
 
 const DAY_MS = 86_400_000;
@@ -169,6 +170,7 @@ export async function completeDeletion(requestId) {
       await tx.tbl_user_interest.deleteMany({ where: mine });
       await tx.tbl_user_prompt_answer.deleteMany({ where: mine });
       await tx.tbl_user_lookup.deleteMany({ where: mine });
+      await tx.tbl_user_preference_lookup.deleteMany({ where: mine });
       await tx.tbl_user_location_cell.deleteMany({ where: mine });
       await tx.tbl_city_waitlist.deleteMany({ where: mine });
       // Only the outcome would remain, and the account is going: verification rows go too.
@@ -324,6 +326,7 @@ export async function collectPersonalData(userId) {
       notification_pref: true,
       interests: { include: { interest: true } },
       lookups: { include: { lookup: true } },
+      preference_lookups: { include: { lookup: true } },
       prompt_answers: { include: { prompt: true }, orderBy: { display_order: 'asc' } },
       media: { where: { is_deleted: false }, orderBy: { display_order: 'asc' } },
       consents: { orderBy: { consent_id: 'asc' } },
@@ -390,6 +393,12 @@ export async function collectPersonalData(userId) {
       genders: u.preference.gender_preferences,
       intents: u.preference.intent_preferences,
       readReceipts: u.preference.read_receipts_enabled,
+      activeStatus: u.preference.show_active_status,
+      advancedFilters: {
+        verifiedOnly: u.preference.verified_only,
+        activeWithinDays: u.preference.active_within_days,
+        lifestyle: u.preference_lookups.map((l) => ({ list: l.lookup_type, value: l.lookup.label })),
+      },
     },
     notificationSettings: u.notification_pref && {
       matches: u.notification_pref.matches,
@@ -401,7 +410,7 @@ export async function collectPersonalData(userId) {
     },
     consents: u.consents.map((c) => ({ purpose: c.purpose, granted: c.granted, noticeVersion: c.notice_version, at: c.created_date })),
     sessions: u.sessions.map((s) => ({ device: s.device_name, platform: s.platform, ipAddress: s.ip_address, startedAt: s.created_date, lastActiveAt: s.last_activity_at, endedAt: s.revoked_at })),
-    likesSent: u.likes_sent.map((l) => ({ memberId: l.target_user_id.toString(), type: l.action_type, at: l.created_date })),
+    likesSent: u.likes_sent.map((l) => ({ memberId: l.target_user_id.toString(), type: l.action_type, at: l.created_date, note: noteText(l), likedItem: l.liked_item ?? null })),
     passes: u.passes_sent.map((x) => ({ memberId: x.target_user_id.toString(), at: x.created_date })),
     matches: matches.map((m) => ({ matchId: m.match_id.toString(), memberId: other(m).toString(), status: m.status, matchedAt: m.matched_at, endedAt: m.unmatched_at })),
     // Photos and voice notes are listed by kind; their files can be saved from the chat.

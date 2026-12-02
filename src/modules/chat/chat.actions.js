@@ -68,7 +68,7 @@ export async function forwardMessage(user, conversationId, messageId, targetIds)
   }
   if (FEATURE_FOR_KIND[kind]) await requireFeature(meId, ...FEATURE_FOR_KIND[kind]);
   const text = decryptBody(msg) ?? '';
-  if (kind === 'text' && !text) throw badRequest('MSG_FORWARD_NOT_ALLOWED', 'This message can’t be forwarded');
+  if (kind === 'date' || (kind === 'text' && !text)) throw badRequest('MSG_FORWARD_NOT_ALLOWED', 'This message can’t be forwarded');
 
   const results = [];
   for (const target of targets) {

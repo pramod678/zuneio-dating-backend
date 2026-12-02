@@ -4,6 +4,7 @@ import { buildExport, sweepAccounts } from '../modules/account/account.service.j
 import { growthSweep, notifyCityOpened } from '../modules/growth/growth.service.js';
 import { verificationSweep } from '../modules/verification/verification.service.js';
 import { reconcileSubscriptions } from '../modules/billing/billing.service.js';
+import { datesSweep } from '../modules/chat/chat.dates.js';
 
 /** Job name → handler. Handlers must be idempotent: jobs can be retried. */
 export const handlers = {
@@ -16,4 +17,6 @@ export const handlers = {
   'growth.sweep': () => growthSweep(),
   'verification.sweep': () => verificationSweep(),
   'billing.reconcile': () => reconcileSubscriptions(),
+  // Scheduled: "your date starts in about an hour" reminders.
+  'dates.sweep': () => datesSweep(),
 };

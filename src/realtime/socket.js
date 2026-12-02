@@ -15,6 +15,7 @@ import { restrictionOf, verifyMemberToken } from '../middleware/auth.js';
  *   message:read       { conversationId, upToMessageId, readAt }
  *   conversation:closed { conversationId }
  *   conversation:typing { conversationId, userId }   shown for a few seconds
+ *   date:updated       { conversationId, messageId, date }   a "Plan a date" card was answered or called off
  *   call:incoming / call:ringing / call:accepted / call:answered_elsewhere / call:ended / call:signal
  *                      see modules/calls/calls.service.js
  *

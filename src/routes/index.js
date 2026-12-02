@@ -12,7 +12,7 @@ import { matchesRouter, usersRouter } from '../modules/matches/matches.routes.js
 import { safetyRouter } from '../modules/safety/safety.routes.js';
 import { deviceTokenRouter, notificationsRouter } from '../modules/notifications/notifications.routes.js';
 import { appealsRouter } from '../modules/appeals/appeals.routes.js';
-import { conversationsRouter, gifsRouter, icebreakersRouter } from '../modules/chat/chat.routes.js';
+import { conversationsRouter, gifsRouter, icebreakersRouter, presenceRouter } from '../modules/chat/chat.routes.js';
 import { gifsAvailable } from '../modules/chat/chat.media.js';
 import { accountRouter } from '../modules/account/account.routes.js';
 import { helpRouter, supportRouter } from '../modules/support/support.routes.js';
@@ -84,5 +84,6 @@ apiRouter.use('/users', requireActiveMember, usersRouter);
 apiRouter.use('/conversations', requireActiveMember, conversationsRouter);
 apiRouter.use('/calls', notSuspended, callsRouter);
 apiRouter.use('/icebreakers', requireActiveMember, icebreakersRouter);
+apiRouter.use('/presence', requireActiveMember, presenceRouter);
 apiRouter.use('/gifs', requireActiveMember, gifsRouter);
 apiRouter.use('/growth', requireActiveMember, growthRouter);

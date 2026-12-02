@@ -14,6 +14,8 @@ import { masterImageUrl } from '../masters/masters.service.js';
 import { recordConsent } from '../account/consents.service.js';
 import { assignCity } from '../growth/growth.service.js';
 import { hiddenFieldsOf, HIDEABLE_KEYS, setHiddenFields, visibilityView } from './visibility.js';
+import { advancedFiltersBody, filtersActive, filtersOf, filtersView, setFilters } from '../discovery/filters.js';
+import { requireFeature } from '../billing/billing.service.js';
 
 const GENDERS = ['woman', 'man', 'non_binary', 'other'];
 const INTENTS = ['dating', 'friendship', 'long_term', 'other'];
@@ -42,6 +44,8 @@ const preferencesBody = z
     distanceKm: z.number().int().min(2).max(200),
     genderPreferences: z.array(z.enum(GENDERS)).max(4),
     intentPreferences: z.array(z.enum(INTENTS)).max(4),
+    /// Optional: left out, the saved advanced filters stay as they are (older app versions).
+    advanced: advancedFiltersBody.optional(),
   })
   .refine((p) => p.ageMin <= p.ageMax, { message: 'Minimum age must not exceed maximum age', path: ['ageMin'] });
 
@@ -58,6 +62,7 @@ export async function meView(userId) {
       media: { where: { is_deleted: false }, orderBy: { display_order: 'asc' } },
       prompt_answers: { include: { prompt: true }, orderBy: { display_order: 'asc' } },
       deletion_requests: { where: { status: 'pending' }, take: 1 },
+      preference_lookups: { select: { lookup_type: true, lookup: { select: { code: true } } }, orderBy: { lookup_id: 'asc' } },
     },
   });
   const p = u.profile;
@@ -79,7 +84,7 @@ export async function meView(userId) {
       onboardingStep: p.onboarding_step,
       discoveryPaused: p.discovery_paused,
     },
-    preferences: preferenceView(u.preference),
+    preferences: { ...preferenceView(u.preference), advanced: filtersView(u.preference, u.preference_lookups) },
     hiddenFields: u.visibility?.hidden_fields ?? [],
     deletionDueAt: u.deletion_requests[0]?.due_at ?? null,
     photoVerified: Boolean(u.photo_verified_at),
@@ -135,11 +140,15 @@ meRouter.patch('/profile', async (req, res) => {
 
 meRouter.get('/preferences', async (req, res) => {
   const pref = await prisma.tbl_user_preference.findUnique({ where: { user_id: req.user.user_id } });
-  ok(res, preferenceView(pref));
+  ok(res, { ...preferenceView(pref), advanced: await filtersOf(req.user.user_id) });
 });
 
 meRouter.put('/preferences', async (req, res) => {
   const b = parse(preferencesBody, req.body);
+  // Turning filters on needs the plan feature; turning them off never does (enforced here, not in the app).
+  if (b.advanced && filtersActive(b.advanced)) await requireFeature(req.user.user_id, 'advancedFilters', 'Advanced filters are part of our paid plans. Upgrade to use them.');
+  // Saved first: it validates the lifestyle values, so a refused request changes nothing.
+  const advanced = b.advanced ? await setFilters(req.user.user_id, b.advanced) : await filtersOf(req.user.user_id);
   const pref = await prisma.tbl_user_preference.update({
     where: { user_id: req.user.user_id },
     data: {
@@ -152,7 +161,7 @@ meRouter.put('/preferences', async (req, res) => {
     },
   });
   await recomputeEligibility(req.user.user_id);
-  ok(res, preferenceView(pref));
+  ok(res, { ...preferenceView(pref), advanced });
 });
 
 meRouter.put('/interests', async (req, res) => {

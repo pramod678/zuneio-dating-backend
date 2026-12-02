@@ -12,6 +12,8 @@ import { isGranted } from '../account/consents.service.js';
 import { accessFor, accessWhere, requireAccess, waitlistView } from '../growth/growth.service.js';
 import { boostedIds, consumeCredit, creditBalances, entitlementsFor, notHiddenByIncognito, requireFeature } from '../billing/billing.service.js';
 import { cellDistanceKm, coveringPrefixes, distanceBand } from './geo.js';
+import { filtersActive, filtersOf, filtersWhere } from './filters.js';
+import { carryNotesIntoChat, likedItemView, noteText, prepareLikeNote, resolveLikedItem } from './likeNotes.js';
 
 const CANDIDATE_POOL = 300;
 const DAILY_EXPOSURE_CAP = 400;
@@ -207,6 +209,10 @@ export async function getFeed(userId) {
   const pref = viewer.preference;
   const passCutoff = new Date(now.getTime() - s['discovery.pass_cooldown_days'] * 86_400_000);
 
+  // Advanced filters narrow the pool only while the plan includes them (they stay saved otherwise).
+  const [filters, entitlements] = await Promise.all([filtersOf(userId), entitlementsFor(userId, now)]);
+  const filtered = entitlements.features.advancedFilters === true && filtersActive(filters);
+
   const [likes, passes, matches, blocked] = await Promise.all([
     prisma.tbl_user_like.findMany({ where: { actor_user_id: userId }, select: { target_user_id: true } }),
     prisma.tbl_user_pass_history.findMany({
@@ -224,8 +230,9 @@ export async function getFeed(userId) {
   passes.forEach((p) => exclude.add(p.target_user_id));
   matches.forEach((m) => exclude.add(m.user_low_id === userId ? m.user_high_id : m.user_low_id));
 
+  const base = candidateWhere(viewer, now, { gated: access.gated });
   const candidates = await prisma.tbl_user_master.findMany({
-    where: { ...candidateWhere(viewer, now, { gated: access.gated }), user_id: { notIn: [...exclude] } },
+    where: { ...base, AND: [...base.AND, ...(filtered ? filtersWhere(filters, now) : [])], user_id: { notIn: [...exclude] } },
     include: {
       profile: true,
       preference: true,
@@ -276,7 +283,8 @@ export async function getFeed(userId) {
     .sort((a, b) => b.score - a.score)
     .slice(0, s['discovery.page_size']);
 
-  if (!ranked.length) return { state: 'end_of_feed', items: [] };
+  // `filtersApplied` lets the app suggest loosening filters when the feed runs out.
+  if (!ranked.length) return { state: 'end_of_feed', items: [], filtersApplied: filtered };
 
   const pipeline = redis.pipeline();
   for (const { c } of ranked) pipeline.incr(`exposure:${dayKey}:${c.user_id}`).expire(`exposure:${dayKey}:${c.user_id}`, 172_800);
@@ -289,6 +297,7 @@ export async function getFeed(userId) {
   const byId = new Map(full.map((u) => [u.user_id, u]));
   return {
     state: 'ok',
+    filtersApplied: filtered,
     items: ranked.map((r) => ({
       ...publicProfile(byId.get(r.c.user_id), { viewerInterestIds: ctx.interestIds, distanceBand: distanceBand(r.km) }),
       whyYouSeeThis: r.reasons,
@@ -324,7 +333,8 @@ async function quotaFor(userId) {
  * Like / pass / super like. Match creation runs in one transaction with a pair-level
  * advisory lock, so simultaneous mutual likes produce exactly one match (QA §13.1).
  */
-export async function act(viewerId, targetId, action) {
+/** `extra`: optional { note, likedItem } for a like or Super Like (see likeNotes.js). */
+export async function act(viewerId, targetId, action, extra = {}) {
   const s = await getSettings();
   if (viewerId === targetId) throw notFound();
 
@@ -345,6 +355,8 @@ export async function act(viewerId, targetId, action) {
     });
     return { action, matched: false, quota: await quotaFor(viewerId) };
   }
+
+  const noteData = await prepareLikeNote(viewerId, targetId, extra);
 
   const quota = await quotaFor(viewerId);
   if (quota.likesRemaining <= 0) {
@@ -367,7 +379,7 @@ export async function act(viewerId, targetId, action) {
         if (!(await consumeCredit(tx, viewerId, 'super_like'))) throw tooMany('DISC_SUPERLIKE_QUOTA_EXCEEDED', 'No Super Likes left', Math.ceil((quota.resetsAt - Date.now()) / 1000));
         paid = true;
       }
-      await tx.tbl_user_like.create({ data: { actor_user_id: viewerId, target_user_id: targetId, action_type: action, paid_with_credit: paid } });
+      await tx.tbl_user_like.create({ data: { actor_user_id: viewerId, target_user_id: targetId, action_type: action, paid_with_credit: paid, ...noteData } });
     }
 
     const reverse = await tx.tbl_user_like.findUnique({
@@ -383,11 +395,18 @@ export async function act(viewerId, targetId, action) {
       data: { user_low_id: low, user_high_id: high, conversation: { create: {} } },
       include: { conversation: true },
     });
+    // Notes sent with either like open the conversation.
+    const mine = await tx.tbl_user_like.findUnique({ where: { actor_user_id_target_user_id: { actor_user_id: viewerId, target_user_id: targetId } } });
+    await carryNotesIntoChat(tx, match.conversation.conversation_id, [mine, reverse]);
     return { matched: true, match, created: true, newMatch: true };
   });
 
   if (result.created && action === 'super_like' && !result.matched) {
     await notify(targetId, { category: 'like', title: 'Someone super liked you', body: 'Open Zuneio to see who.', deepLink: 'zuneio://discover' });
+  } else if (result.created && !result.matched && noteData.note_enc) {
+    // Generic wording: lock screens never show the note itself.
+    const what = noteData.liked_item?.type === 'photo' ? 'your photo' : noteData.liked_item?.type === 'prompt' ? 'your answer' : 'you';
+    await notify(targetId, { category: 'like', title: `Someone liked ${what}`, body: 'They left you a note. Open Zuneio to read it.', deepLink: 'zuneio://matches' });
   }
   if (result.newMatch) {
     for (const uid of [viewerId, targetId]) {
@@ -418,6 +437,36 @@ export async function likesReceivedCount(userId) {
 
 export { quotaFor };
 
+/**
+ * Free plan: what the likes are about, without who sent them. Each teaser holds what was liked
+ * (the member's own photo or answer), whether it was a Super Like and, for a note, only its first
+ * word and length, so the app can draw the rest blurred. Nothing identifies the sender, and the
+ * full note never leaves the server until the member upgrades or matches.
+ */
+export async function likesReceivedTeasers(userId) {
+  const blocked = await blockedIdsFor(userId);
+  const matched = await prisma.tbl_match_master.findMany({ where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] }, select: { user_low_id: true, user_high_id: true } });
+  const excluded = [...blocked, ...matched.map((m) => (m.user_low_id === userId ? m.user_high_id : m.user_low_id))];
+  const likes = await prisma.tbl_user_like.findMany({
+    where: { target_user_id: userId, actor_user_id: { notIn: excluded }, actor: visibleUserWhere() },
+    // Notes first: they are what's worth seeing.
+    orderBy: [{ created_date: 'desc' }],
+    take: 30,
+  });
+  const out = [];
+  for (const l of likes) {
+    const note = noteText(l);
+    const words = note ? note.split(/\s+/) : [];
+    out.push({
+      superLike: l.action_type === 'super_like',
+      likedItem: l.liked_item ? likedItemView(await resolveLikedItem(userId, l.liked_item)) : null,
+      note: note ? { opening: words.length > 1 ? words[0].slice(0, 14) : null, length: [...note].length } : null,
+      likedAt: l.created_date,
+    });
+  }
+  return out.sort((a, b) => Number(Boolean(b.note)) - Number(Boolean(a.note)));
+}
+
 /** See who liked you (Premium and up): people who liked the member and are still visible to them. */
 export async function likesReceivedList(userId) {
   await requireFeature(userId, 'seeWhoLiked', 'Seeing who liked you is part of Premium');
@@ -431,9 +480,18 @@ export async function likesReceivedList(userId) {
   });
   const users = await prisma.tbl_user_master.findMany({ where: { user_id: { in: likes.map((l) => l.actor_user_id) } }, include: PUBLIC_PROFILE_INCLUDE });
   const byId = new Map(users.map((u) => [u.user_id, u]));
-  return likes
-    .filter((l) => byId.has(l.actor_user_id))
-    .map((l) => ({ ...publicProfile(byId.get(l.actor_user_id), { distanceBand: null }), superLike: l.action_type === 'super_like', likedAt: l.created_date }));
+  const items = new Map();
+  for (const l of likes) {
+    if (l.liked_item && byId.has(l.actor_user_id)) items.set(l.like_id, likedItemView(await resolveLikedItem(userId, l.liked_item)));
+  }
+  return likes.filter((l) => byId.has(l.actor_user_id)).map((l) => ({
+    ...publicProfile(byId.get(l.actor_user_id), { distanceBand: null }),
+    superLike: l.action_type === 'super_like',
+    likedAt: l.created_date,
+    // What they liked on your profile (if it's still there) and what they said.
+    note: noteText(l),
+    likedItem: items.get(l.like_id) ?? null,
+  }));
 }
 
 /** Rewind (Premium and up): brings back the last person passed in the past day. */

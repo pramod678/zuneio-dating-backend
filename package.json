@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Zuneio REST API (modular monolith) – Node.js, Express, Prisma, PostgreSQL",
   "engines": {
-    "node": ">=20"
+    "node": ">=24.7"
   },
   "scripts": {
     "dev": "node scripts/dev.js",
@@ -24,7 +24,8 @@
     "worker:dev": "nodemon src/jobs/worker.js",
     "admin:reset-password": "node --env-file-if-exists=.env prisma/reset-admin-password.js",
     "admin:grant-super-admin": "node --env-file-if-exists=.env prisma/grant-super-admin.js",
-    "messages:rotate-key": "node --env-file-if-exists=.env prisma/rotate-message-keys.js"
+    "messages:rotate-key": "node --env-file-if-exists=.env prisma/rotate-message-keys.js",
+    "env:check": "node scripts/check-env.js"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",

@@ -54,7 +54,7 @@ const toClock = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(
 async function settingsView(userId) {
   const [p, prefs] = await Promise.all([
     notificationPreferences(userId),
-    prisma.tbl_user_preference.findUnique({ where: { user_id: userId }, select: { read_receipts_enabled: true } }),
+    prisma.tbl_user_preference.findUnique({ where: { user_id: userId }, select: { read_receipts_enabled: true, show_active_status: true } }),
   ]);
   return {
     categories: { matches: p.matches, messages: p.messages, likes: p.likes },
@@ -62,6 +62,7 @@ async function settingsView(userId) {
     alwaysOn: ['safety', 'account'],
     quietHours: { enabled: p.quiet_hours_enabled, start: toClock(p.quiet_start_minute), end: toClock(p.quiet_end_minute), timezone: p.timezone },
     readReceipts: prefs?.read_receipts_enabled ?? true,
+    activeStatus: prefs?.show_active_status ?? true,
   };
 }
 
@@ -76,6 +77,7 @@ notificationsRouter.put('/settings', async (req, res) => {
       categories: z.object({ matches: z.boolean(), messages: z.boolean(), likes: z.boolean() }).partial().optional(),
       quietHours: z.object({ enabled: z.boolean(), start: hhmm, end: hhmm, timezone: z.string().min(1).max(64) }).partial().optional(),
       readReceipts: z.boolean().optional(),
+      activeStatus: z.boolean().optional(),
     }),
     req.body,
   );
@@ -90,9 +92,15 @@ notificationsRouter.put('/settings', async (req, res) => {
   };
   await prisma.$transaction([
     prisma.tbl_notification_preference.upsert({ where: { user_id: userId }, create: { user_id: userId, ...data }, update: data }),
-    ...(b.readReceipts === undefined
+    ...(b.readReceipts === undefined && b.activeStatus === undefined
       ? []
-      : [prisma.tbl_user_preference.upsert({ where: { user_id: userId }, create: { user_id: userId, read_receipts_enabled: b.readReceipts }, update: { read_receipts_enabled: b.readReceipts } })]),
+      : (() => {
+          const prefs = {
+            ...(b.readReceipts === undefined ? {} : { read_receipts_enabled: b.readReceipts }),
+            ...(b.activeStatus === undefined ? {} : { show_active_status: b.activeStatus }),
+          };
+          return [prisma.tbl_user_preference.upsert({ where: { user_id: userId }, create: { user_id: userId, ...prefs }, update: prefs })];
+        })()),
   ]);
   ok(res, await settingsView(userId));
 });

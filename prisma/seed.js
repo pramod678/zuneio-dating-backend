@@ -3,9 +3,9 @@
  * interest catalogue, prompts, icebreakers, report reasons, profile option lists and help articles. Contains no
  * member data. Existing values are never overwritten, so admin edits in Master data survive re-seeding.
  */
-import bcrypt from 'bcryptjs';
 import { PrismaClient } from '@prisma/client';
 import { ROLES } from '../src/modules/admin/permissions.js';
+import { hashPassword } from '../src/modules/admin/password.js';
 import { HELP_ARTICLES } from './help-articles.js';
 import { LOOKUP_SEED } from '../src/modules/masters/masters.registry.js';
 import { PLANS, PRODUCTS } from './billing-catalogue.js';
@@ -86,7 +86,7 @@ async function main() {
     const existing = await prisma.tbl_admin_user.findUnique({ where: { email } });
     if (!existing) {
       await prisma.tbl_admin_user.create({
-        data: { email, full_name: 'Super Administrator', password_hash: await bcrypt.hash(password, 12), role_id: role.role_id },
+        data: { email, full_name: 'Super Administrator', password_hash: await hashPassword(password), role_id: role.role_id },
       });
       console.log(`Created super administrator ${email} (MFA enrolment required at first sign-in)`);
     }

@@ -5,6 +5,8 @@ import { idParam, parse } from '../../common/validate.js';
 import * as chat from './chat.service.js';
 import { findGifs } from './chat.media.js';
 import * as actions from './chat.actions.js';
+import { DATE_ACTIVITIES } from './chat.dates.js';
+import { setPresence } from './presence.js';
 
 export const conversationsRouter = Router();
 
@@ -86,6 +88,30 @@ conversationsRouter.post('/:id/typing', async (req, res) => {
   ok(res, await chat.signalTyping(req.user.user_id, parse(idParam, req.params.id)));
 });
 
+/** "Plan a date": a proposal card in the chat; `replacesPlanId` suggests another time for theirs. */
+const dateBody = z.object({
+  activity: z.enum(DATE_ACTIVITIES),
+  startsAt: z.coerce.date(),
+  place: z.string().max(120).optional(),
+  note: z.string().max(200).optional(),
+  clientMessageId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
+  replacesPlanId: idParam.optional(),
+});
+
+conversationsRouter.post('/:id/dates', async (req, res) => {
+  const result = await chat.proposeDate(req.user, parse(idParam, req.params.id), parse(dateBody, req.body));
+  ok(res, result, result.duplicate ? 200 : 201);
+});
+
+conversationsRouter.post('/:id/dates/:planId/respond', async (req, res) => {
+  const { response } = parse(z.object({ response: z.enum(['accept', 'decline']) }), req.body);
+  ok(res, await chat.respondToDate(req.user.user_id, parse(idParam, req.params.id), parse(idParam, req.params.planId), response));
+});
+
+conversationsRouter.post('/:id/dates/:planId/cancel', async (req, res) => {
+  ok(res, await chat.cancelDate(req.user.user_id, parse(idParam, req.params.id), parse(idParam, req.params.planId)));
+});
+
 conversationsRouter.put('/:id/mute', async (req, res) => {
   const { muted } = parse(z.object({ muted: z.boolean() }), req.body);
   ok(res, await chat.setMuted(req.user.user_id, parse(idParam, req.params.id), muted));
@@ -104,4 +130,12 @@ export const icebreakersRouter = Router();
 icebreakersRouter.get('/', async (req, res) => {
   const { matchId } = parse(z.object({ matchId: idParam }), req.query);
   ok(res, await chat.icebreakers(req.user.user_id, matchId));
+});
+
+/** "Active now": a heartbeat about once a minute while the app is open; `active: false` when it goes to the background. */
+export const presenceRouter = Router();
+
+presenceRouter.put('/', async (req, res) => {
+  const { active } = parse(z.object({ active: z.boolean() }), req.body);
+  ok(res, await setPresence(req.user.user_id, active));
 });

@@ -47,6 +47,19 @@ const schema = z.object({
   // MASTER_OTP_IDENTIFIERS = comma-separated phones/emails it applies to; empty = every identifier (dev only).
   MASTER_OTP_CODE: optional(z.string().regex(/^\d{6}$/, 'must be 6 digits')),
   MASTER_OTP_IDENTIFIERS: z.string().default(''),
+  // MSG91 (OTP_PROVIDER=msg91): authkey + DLT-approved SMS OTP template; the email vars are for email sign-in.
+  MSG91_AUTH_KEY: optional(z.string().min(10)),
+  MSG91_SMS_TEMPLATE_ID: optional(z.string().min(1)),
+  MSG91_EMAIL_TEMPLATE_ID: optional(z.string().min(1)),
+  MSG91_EMAIL_DOMAIN: optional(z.string().min(1)),
+  MSG91_EMAIL_FROM: optional(z.string().email()),
+  // Twilio (OTP_PROVIDER=twilio): SMS from a number (TWILIO_FROM, E.164) or a Messaging Service; email OTPs go via SendGrid.
+  TWILIO_ACCOUNT_SID: optional(z.string().regex(/^AC[0-9a-f]{32}$/i, 'the Twilio account SID (AC…)')),
+  TWILIO_AUTH_TOKEN: optional(z.string().min(16)),
+  TWILIO_FROM: optional(z.string().regex(/^\+[1-9]\d{6,14}$/, 'an E.164 number, e.g. +14155550123')),
+  TWILIO_MESSAGING_SERVICE_SID: optional(z.string().regex(/^MG[0-9a-f]{32}$/i, 'a Messaging Service SID (MG…)')),
+  SENDGRID_API_KEY: optional(z.string().min(16)),
+  EMAIL_FROM: optional(z.string().email()),
   EMAIL_PROVIDER: z.enum(['console', 'ses', 'sendgrid']).default('console'),
   // Where photos, voice notes, selfies and exports are kept. local = this computer (development only);
   // s3 = Amazon S3 (or another S3-compatible service via S3_ENDPOINT); r2 = Cloudflare R2. Files are always
@@ -160,6 +173,15 @@ const parsed = schema
       if (e.S3_SERVER_SIDE_ENCRYPTION === 'aws:kms') need(['S3_KMS_KEY_ID'], 'when S3_SERVER_SIDE_ENCRYPTION=aws:kms');
     }
     if (e.STORAGE_PROVIDER === 'r2') need(['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'], 'when STORAGE_PROVIDER=r2');
+    if (e.OTP_PROVIDER === 'msg91') {
+      need(['MSG91_AUTH_KEY', 'MSG91_SMS_TEMPLATE_ID', 'MSG91_EMAIL_TEMPLATE_ID', 'MSG91_EMAIL_DOMAIN', 'MSG91_EMAIL_FROM'], 'when OTP_PROVIDER=msg91');
+    }
+    if (e.OTP_PROVIDER === 'twilio') {
+      need(['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'SENDGRID_API_KEY', 'EMAIL_FROM'], 'when OTP_PROVIDER=twilio');
+      if (!e.TWILIO_FROM && !e.TWILIO_MESSAGING_SERVICE_SID) {
+        ctx.addIssue({ code: 'custom', path: ['TWILIO_FROM'], message: 'TWILIO_FROM or TWILIO_MESSAGING_SERVICE_SID required when OTP_PROVIDER=twilio' });
+      }
+    }
     if (e.ENCRYPTION_ENABLED) need(['ENCRYPTION_KEY'], 'when ENCRYPTION_ENABLED=true');
     // The key from the documentation examples is public.
     if (e.NODE_ENV === 'production' && e.ENCRYPTION_ENABLED && /^(0123456789abcdef)+$/.test(e.ENCRYPTION_KEY ?? '')) {

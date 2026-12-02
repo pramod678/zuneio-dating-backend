@@ -6,6 +6,7 @@
  *
  *   npm run demo -- likes <you> [count]     demo members who fit your preferences (and you theirs) like you
  *   npm run demo -- message <you> [text]    your newest demo match sends you a message
+ *   npm run demo -- dates <you>             up to four demo matches invite you on a date ("Plan a date")
  *
  * <you> is the phone number, email or user ID you sign in with.
  */
@@ -91,10 +92,67 @@ async function message(you, text) {
   console.log(`${sender.profile.display_name} sent you a message.`);
 }
 
+/** At `hour:minute` local time, `days` from today. */
+function at(days, hour, minute = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  d.setHours(hour, minute, 0, 0);
+  return d;
+}
+
+function nextSaturday() {
+  const today = new Date().getDay();
+  return (6 - today + 7) % 7 || 7;
+}
+
+/**
+ * Demo matches send you date invitations, each a different case to try: accept, suggest another time,
+ * decline; one starts in about 70 minutes so the "starts in about an hour" reminder arrives soon after
+ * you accept (the worker checks every 5 minutes).
+ */
+async function dates(you) {
+  const demo = { email: { endsWith: DEMO_EMAIL_DOMAIN } };
+  const matches = await prisma.tbl_match_master.findMany({
+    where: { status: 'active', conversation: { is_open: true }, OR: [{ user_low_id: you.user_id, user_high: demo }, { user_high_id: you.user_id, user_low: demo }] },
+    orderBy: { matched_at: 'desc' },
+    include: { conversation: true, user_low: { include: { profile: true } }, user_high: { include: { profile: true } } },
+  });
+  if (!matches.length) throw new Stop('You have no match with a demo member yet. Run `npm run demo -- likes <you>`, then like them back in Discover.');
+
+  const ideas = [
+    { activity: 'coffee', startsAt: at(1, 19, 30), place: 'Third Wave Coffee, Indiranagar', note: 'I know the best cold brew there 😊' },
+    { activity: 'dinner', startsAt: at(nextSaturday(), 20, 0), place: 'Toit, 100 Feet Road', note: 'Saturday dinner? My treat.' },
+    { activity: 'drinks', startsAt: new Date(Date.now() + 70 * 60_000), place: 'The Permit Room, Koramangala', note: 'Spontaneous plan? 🍹' },
+    { activity: 'video', startsAt: at(2, 21, 0), note: 'Quick video chat before we meet?' },
+  ];
+  let sent = 0;
+  for (const match of matches) {
+    if (sent === ideas.length) break;
+    const sender = match.user_low_id === you.user_id ? match.user_high : match.user_low;
+    // Skip chats where this demo member is already waiting on an answer.
+    const pending = await prisma.tbl_date_plan.count({
+      where: { status: 'proposed', starts_at: { gt: new Date() }, message: { conversation_id: match.conversation.conversation_id, sender_user_id: sender.user_id, unsent_at: null } },
+    });
+    if (pending) continue;
+    const idea = ideas[sent];
+    await actAs(sender, `/api/v1/conversations/${match.conversation.conversation_id}/dates`, {
+      ...idea,
+      startsAt: idea.startsAt.toISOString(),
+      clientMessageId: crypto.randomBytes(12).toString('base64url'),
+    });
+    console.log(`${sender.profile.display_name} invited you: ${idea.activity}, ${idea.startsAt.toLocaleString()}.`);
+    sent++;
+  }
+  if (!sent) throw new Stop('Every demo match is already waiting on your answer to a date. Answer some in the app, then run this again.');
+  console.log('Open Chats in the app: accept, suggest another time or decline. Accept the drinks plan to get the reminder push within about 20 minutes.');
+}
+
 async function main() {
   const [command, ref, extra] = process.argv.slice(2);
-  if (!['likes', 'message'].includes(command) || !ref) {
-    throw new Stop('Usage:\n  npm run demo -- likes <you> [count]\n  npm run demo -- message <you> [text]\n<you> is the phone number, email or user ID you sign in with.');
+  if (!['likes', 'message', 'dates'].includes(command) || !ref) {
+    throw new Stop(
+      'Usage:\n  npm run demo -- likes <you> [count]\n  npm run demo -- message <you> [text]\n  npm run demo -- dates <you>\n<you> is the phone number, email or user ID you sign in with.',
+    );
   }
   const live = await fetch(`${env.PUBLIC_BASE_URL}/health/live`).catch(() => null);
   if (!live?.ok) throw new Stop(`The API is not reachable at ${env.PUBLIC_BASE_URL}. Start it with \`npm run dev\`.`);
@@ -103,6 +161,7 @@ async function main() {
   if (you.email?.endsWith(DEMO_EMAIL_DOMAIN)) throw new Stop('That is a demo member. Pass your own account.');
 
   if (command === 'likes') await likes(you, Math.min(Math.max(Number(extra) || 3, 1), 10));
+  else if (command === 'dates') await dates(you);
   else await message(you, extra);
 }
 

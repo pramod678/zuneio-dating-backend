@@ -30,6 +30,7 @@ const scheduler = new Queue(QUEUE_NAME, { connection: queueConnection() });
 await scheduler.upsertJobScheduler('account-sweep', { every: 10 * 60 * 1000 }, { name: 'account.sweep', data: {} });
 await scheduler.upsertJobScheduler('growth-sweep', { every: 10 * 60 * 1000 }, { name: 'growth.sweep', data: {} });
 await scheduler.upsertJobScheduler('verification-sweep', { every: 10 * 60 * 1000 }, { name: 'verification.sweep', data: {} });
+await scheduler.upsertJobScheduler('dates-sweep', { every: 5 * 60 * 1000 }, { name: 'dates.sweep', data: {} });
 await scheduler.upsertJobScheduler('billing-reconcile', { every: 60 * 60 * 1000 }, { name: 'billing.reconcile', data: {} });
 await scheduler.close();
 

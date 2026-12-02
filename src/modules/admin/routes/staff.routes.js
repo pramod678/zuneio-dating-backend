@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import bcrypt from 'bcryptjs';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
 import { idParam, parse } from '../../../common/validate.js';
@@ -9,6 +8,7 @@ import { randomToken } from '../../../common/crypto.js';
 import { audit } from '../../../common/audit.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
 import { PERMISSIONS } from '../permissions.js';
+import { hashPassword } from '../password.js';
 
 /**
  * Staff management (SRS §4). Least privilege by construction: new accounts get a standard
@@ -99,7 +99,7 @@ staffRouter.post('/staff', guard, async (req, res) => {
       data: {
         email: b.email,
         full_name: b.fullName,
-        password_hash: await bcrypt.hash(password, 12),
+        password_hash: await hashPassword(password),
         role_id: role.role_id,
         must_change_password: true,
         created_by: req.admin.admin_id,
@@ -163,7 +163,7 @@ staffRouter.post('/staff/:id/reactivate', guard, async (req, res) => {
     where: { admin_id: target.admin_id },
     data: {
       status: 'active',
-      password_hash: await bcrypt.hash(password, 12),
+      password_hash: await hashPassword(password),
       must_change_password: true,
       mfa_enabled: false,
       mfa_secret_enc: null,
@@ -183,7 +183,7 @@ staffRouter.post('/staff/:id/reset-password', guard, async (req, res) => {
   await prisma.$transaction([
     prisma.tbl_admin_user.update({
       where: { admin_id: target.admin_id },
-      data: { password_hash: await bcrypt.hash(password, 12), must_change_password: true, failed_attempts: 0, locked_until: null, updated_by: req.admin.admin_id },
+      data: { password_hash: await hashPassword(password), must_change_password: true, failed_attempts: 0, locked_until: null, updated_by: req.admin.admin_id },
     }),
     revokeSessions(target.admin_id),
   ]);

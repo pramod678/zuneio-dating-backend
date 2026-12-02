@@ -201,6 +201,17 @@ enum MessageKind {
   photo
   gif
   voice
+  /// A "Plan a date" card; details in tbl_date_plan.
+  date
+}
+
+enum DatePlanStatus {
+  proposed
+  accepted
+  declined
+  /// Replaced by a new proposal from the other member ("Suggest another time").
+  countered
+  cancelled
 }
 
 enum AttachmentKind {
@@ -271,6 +282,7 @@ model tbl_user_master {
   interests           tbl_user_interest[]
   prompt_answers      tbl_user_prompt_answer[]
   lookups             tbl_user_lookup[]
+  preference_lookups  tbl_user_preference_lookup[]
   media               tbl_profile_media[]
   likes_sent          tbl_user_like[]              @relation("like_actor")
   likes_received      tbl_user_like[]              @relation("like_target")
@@ -412,10 +424,35 @@ model tbl_user_preference {
   intent_preferences    Intent[]  @default([])
   /// FR-MSG-09: reciprocal; when either member turns it off, neither sees read state.
   read_receipts_enabled Boolean   @default(true)
+  /// "Active now" in chats; reciprocal like read receipts: either member turning it off hides it for both.
+  show_active_status    Boolean   @default(true)
+  /// Advanced filters (plan feature `advancedFilters`) are applied only while the member's plan includes
+  /// them and are kept, unused, when it lapses. Lifestyle filters are in tbl_user_preference_lookup.
+  verified_only         Boolean   @default(false)
+  /// Only people active within this many days; null = any time.
+  active_within_days    Int?
   created_date          DateTime? @default(now())
   updated_date          DateTime? @updatedAt
 
   user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+/// Advanced filters: the lifestyle values a member wants to see, matched as "any of these" per list.
+/// Only members who show their lifestyle details match (FR-PROF-08), so a filter never reveals a
+/// detail someone chose to hide.
+model tbl_user_preference_lookup {
+  preference_lookup_id BigInt   @id @default(autoincrement())
+  user_id              BigInt
+  lookup_id            BigInt
+  lookup_type          String
+  created_date         DateTime @default(now())
+
+  user   tbl_user_master   @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  lookup tbl_lookup_master @relation(fields: [lookup_id], references: [lookup_id])
+
+  @@unique([user_id, lookup_id])
+  @@index([user_id, lookup_type])
+  @@index([lookup_id])
 }
 
 /// Restricted store of the latest coarse geohash cell per user – no precise coordinates.
@@ -513,7 +550,8 @@ model tbl_lookup_master {
   is_activated  Boolean   @default(true)
   is_deleted    Boolean   @default(false)
 
-  users tbl_user_lookup[]
+  users            tbl_user_lookup[]
+  preference_users tbl_user_preference_lookup[]
 
   @@unique([lookup_type, code])
   @@unique([lookup_type, label])
@@ -572,6 +610,12 @@ model tbl_user_like {
   action_type      LikeType @default(like)
   /// A Super Like paid for with a credit rather than the daily allowance.
   paid_with_credit Boolean  @default(false)
+  /// Optional note sent with the like ("Love this, where was it?"), AES-256-GCM encrypted like
+  /// messages (context like:<actor>:<target>). Becomes the first chat message if they match.
+  note_enc         String?
+  /// What was liked: { type: 'photo', id: <media_id> } or { type: 'prompt', id: <prompt_id> }.
+  /// Resolved against the live profile when shown, so a deleted photo or prompt is never revealed.
+  liked_item       Json?
   created_date     DateTime @default(now())
 
   actor  tbl_user_master @relation("like_actor", fields: [actor_user_id], references: [user_id], onDelete: Cascade)
@@ -659,6 +703,9 @@ model tbl_message {
   unsent_at           DateTime?
   /// "Delete for me": members who removed this message from their own view.
   hidden_for_user_ids BigInt[]    @default([])
+  /// Set on a like note carried into the chat after a match: what the note was about, as shown
+  /// then: { type: 'photo', key: <public_key> } or { type: 'prompt', prompt, answer }.
+  liked_item          Json?
 
   conversation tbl_conversation        @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
   sender       tbl_user_master         @relation(fields: [sender_user_id], references: [user_id], onDelete: Cascade)
@@ -666,6 +713,7 @@ model tbl_message {
   reply_to     tbl_message?            @relation("message_reply", fields: [reply_to_id], references: [message_id], onDelete: SetNull)
   replies      tbl_message[]           @relation("message_reply")
   attachment   tbl_message_attachment?
+  date_plan    tbl_date_plan?
   reactions    tbl_message_reaction[]
   stars        tbl_message_star[]
 
@@ -705,6 +753,28 @@ model tbl_message_attachment {
 }
 
 /// Starred messages: each member's own bookmarks.
+/// "Plan a date": a proposal sent as a chat card (message kind `date`). The proposer is the message's
+/// sender. Place and note are encrypted at rest like message bodies (a meeting place is sensitive).
+model tbl_date_plan {
+  plan_id      BigInt         @id @default(autoincrement())
+  message_id   BigInt         @unique
+  /// coffee, drinks, dinner, walk, activity or video (validated by the API).
+  activity     String
+  starts_at    DateTime
+  /// AES-256-GCM JSON { place, note }, bound to the conversation like message bodies.
+  details_enc  String
+  status       DatePlanStatus @default(proposed)
+  responded_at DateTime?
+  /// The "starts in about an hour" push went to both members (see datesSweep).
+  reminder_sent_at DateTime?
+  created_date DateTime       @default(now())
+  updated_date DateTime       @updatedAt
+
+  message tbl_message @relation(fields: [message_id], references: [message_id], onDelete: Cascade)
+
+  @@index([status, starts_at])
+}
+
 model tbl_message_star {
   user_id      BigInt
   message_id   BigInt
