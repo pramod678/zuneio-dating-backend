@@ -42,7 +42,8 @@ const schema = z.object({
   ADMIN_SESSION_MAX_HOURS: z.coerce.number().default(12),
   ADMIN_IP_ALLOWLIST: z.string().default(''),
 
-  OTP_PROVIDER: z.enum(['console', 'msg91', 'twilio']).default('console'),
+  // none = no codes are sent: phone/email sign-in is refused (master OTP accounts and Google/Apple still work).
+  OTP_PROVIDER: z.enum(['console', 'msg91', 'twilio', 'none']).default('console'),
   // Master OTP for test / app-store review accounts: this fixed code signs in and nothing is sent.
   // MASTER_OTP_IDENTIFIERS = comma-separated phones/emails it applies to; empty = every identifier (dev only).
   MASTER_OTP_CODE: optional(z.string().regex(/^\d{6}$/, 'must be 6 digits')),

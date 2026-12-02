@@ -21,6 +21,7 @@ import { env, isProd } from '../config/env.js';
 import { badRequest } from '../common/errors.js';
 import { consoleOtp } from './otp/consoleOtp.js';
 import { msg91Otp } from './otp/msg91Otp.js';
+import { noneOtp } from './otp/noneOtp.js';
 import { twilioOtp } from './otp/twilioOtp.js';
 import { localStorage } from './storage/localStorage.js';
 import { consolePush } from './push/consolePush.js';
@@ -44,7 +45,7 @@ function notConfigured(name, value) {
   });
 }
 
-export const otpProvider = { console: consoleOtp, msg91: msg91Otp, twilio: twilioOtp }[env.OTP_PROVIDER] ?? notConfigured('OTP_PROVIDER', env.OTP_PROVIDER);
+export const otpProvider = { console: consoleOtp, msg91: msg91Otp, twilio: twilioOtp, none: noneOtp }[env.OTP_PROVIDER] ?? notConfigured('OTP_PROVIDER', env.OTP_PROVIDER);
 const STORAGE = {
   local: () => localStorage,
   s3: () =>
