@@ -2,13 +2,14 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../common/prisma.js';
 import { ok } from '../../common/response.js';
+import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
 import * as support from './support.service.js';
 
 /** Member side of support and grievances (FR-ACC-05/06), mounted under /support. */
 export const supportRouter = Router();
 
-const body = z.string().trim().min(2).max(4000);
+const body = (s) => z.string().trim().min(2).max(s['support.message_max']);
 
 supportRouter.get('/meta', (req, res) => ok(res, support.supportMeta()));
 
@@ -17,8 +18,9 @@ supportRouter.get('/tickets', async (req, res) => {
 });
 
 supportRouter.post('/tickets', async (req, res) => {
+  const s = await getSettings();
   const b = parse(
-    z.object({ category: z.enum(Object.keys(support.TICKET_CATEGORIES)), subject: z.string().trim().min(3).max(120), message: z.string().trim().min(10).max(4000) }).strict(),
+    z.object({ category: z.enum(Object.keys(support.TICKET_CATEGORIES)), subject: z.string().trim().min(3).max(s['support.subject_max']), message: z.string().trim().min(10).max(s['support.message_max']) }).strict(),
     req.body,
   );
   ok(res, await support.createTicket(req.user, b, req), 201);
@@ -29,7 +31,7 @@ supportRouter.get('/tickets/:id', async (req, res) => {
 });
 
 supportRouter.post('/tickets/:id/messages', async (req, res) => {
-  const { message } = parse(z.object({ message: body }).strict(), req.body);
+  const { message } = parse(z.object({ message: body(await getSettings()) }).strict(), req.body);
   ok(res, await support.memberReply(req.user, parse(idParam, req.params.id), message, req));
 });
 

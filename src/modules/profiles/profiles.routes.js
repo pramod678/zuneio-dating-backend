@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import ngeohash from 'ngeohash';
 import { prisma } from '../../common/prisma.js';
+import { getSettings } from '../../common/settings.js';
 import { ok } from '../../common/response.js';
 import { parse } from '../../common/validate.js';
 import { badRequest, forbidden } from '../../common/errors.js';
@@ -22,26 +23,29 @@ const INTENTS = ['dating', 'friendship', 'long_term', 'other'];
 /** ~4.9 km × 4.9 km cells: coarse enough that no precise position is ever stored. */
 const GEOHASH_PRECISION = 5;
 
-const profilePatch = z
+/** Legal minimum: members must be adults, so this is never a setting. */
+export const MIN_AGE = 18;
+
+const profilePatch = (s) => z
   .object({
-    displayName: z.string().trim().min(1).max(30),
+    displayName: z.string().trim().min(1).max(s['profile.name_max']),
     gender: z.enum(GENDERS),
-    pronouns: z.string().trim().max(30).nullable(),
-    bio: z.string().trim().max(500).nullable(),
-    education: z.string().trim().max(100).nullable(),
-    profession: z.string().trim().max(100).nullable(),
+    pronouns: z.string().trim().max(s['profile.pronouns_max']).nullable(),
+    bio: z.string().trim().max(s['profile.bio_max']).nullable(),
+    education: z.string().trim().max(s['profile.education_max']).nullable(),
+    profession: z.string().trim().max(s['profile.profession_max']).nullable(),
     onboardingStep: z.string().max(40),
     discoveryPaused: z.boolean(),
   })
   .partial()
   .strict();
 
-const preferencesBody = z
+const preferencesBody = (s) => z
   .object({
     intent: z.enum(INTENTS),
-    ageMin: z.number().int().min(18).max(99),
-    ageMax: z.number().int().min(18).max(99),
-    distanceKm: z.number().int().min(2).max(200),
+    ageMin: z.number().int().min(MIN_AGE).max(s['preferences.age_max']),
+    ageMax: z.number().int().min(MIN_AGE).max(s['preferences.age_max']),
+    distanceKm: z.number().int().min(s['preferences.distance_min_km']).max(s['preferences.distance_max_km']),
     genderPreferences: z.array(z.enum(GENDERS)).max(4),
     intentPreferences: z.array(z.enum(INTENTS)).max(4),
     /// Optional: left out, the saved advanced filters stay as they are (older app versions).
@@ -121,7 +125,7 @@ meRouter.get('/', async (req, res) => {
 });
 
 meRouter.patch('/profile', async (req, res) => {
-  const b = parse(profilePatch, req.body);
+  const b = parse(profilePatch(await getSettings()), req.body);
   const map = {
     displayName: 'display_name',
     gender: 'gender',
@@ -144,7 +148,7 @@ meRouter.get('/preferences', async (req, res) => {
 });
 
 meRouter.put('/preferences', async (req, res) => {
-  const b = parse(preferencesBody, req.body);
+  const b = parse(preferencesBody(await getSettings()), req.body);
   // Turning filters on needs the plan feature; turning them off never does (enforced here, not in the app).
   if (b.advanced && filtersActive(b.advanced)) await requireFeature(req.user.user_id, 'advancedFilters', 'Advanced filters are part of our paid plans. Upgrade to use them.');
   // Saved first: it validates the lifestyle values, so a refused request changes nothing.
@@ -165,8 +169,9 @@ meRouter.put('/preferences', async (req, res) => {
 });
 
 meRouter.put('/interests', async (req, res) => {
+  const s = await getSettings();
   const { interestIds } = parse(
-    z.object({ interestIds: z.array(z.string().regex(/^\d+$/)).min(1).max(10) }),
+    z.object({ interestIds: z.array(z.string().regex(/^\d+$/)).min(1).max(s['profile.interests_max']) }),
     req.body,
   );
   const ids = [...new Set(interestIds)].map(BigInt);
@@ -190,11 +195,12 @@ meRouter.put('/lookups', async (req, res) => {
 });
 
 meRouter.put('/prompts', async (req, res) => {
+  const s = await getSettings();
   const { answers } = parse(
     z.object({
       answers: z
-        .array(z.object({ promptId: z.string().regex(/^\d+$/), answer: z.string().trim().min(1).max(200) }))
-        .max(3),
+        .array(z.object({ promptId: z.string().regex(/^\d+$/), answer: z.string().trim().min(1).max(s['profile.prompt_answer_max']) }))
+        .max(s['profile.prompts_max']),
     }),
     req.body,
   );

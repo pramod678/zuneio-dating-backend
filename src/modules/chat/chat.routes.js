@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { ok } from '../../common/response.js';
+import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
 import * as chat from './chat.service.js';
 import { findGifs } from './chat.media.js';
@@ -89,17 +90,17 @@ conversationsRouter.post('/:id/typing', async (req, res) => {
 });
 
 /** "Plan a date": a proposal card in the chat; `replacesPlanId` suggests another time for theirs. */
-const dateBody = z.object({
+const dateBody = (s) => z.object({
   activity: z.enum(DATE_ACTIVITIES),
   startsAt: z.coerce.date(),
-  place: z.string().max(120).optional(),
-  note: z.string().max(200).optional(),
+  place: z.string().max(s['messages.date_place_max']).optional(),
+  note: z.string().max(s['messages.date_note_max']).optional(),
   clientMessageId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
   replacesPlanId: idParam.optional(),
 });
 
 conversationsRouter.post('/:id/dates', async (req, res) => {
-  const result = await chat.proposeDate(req.user, parse(idParam, req.params.id), parse(dateBody, req.body));
+  const result = await chat.proposeDate(req.user, parse(idParam, req.params.id), parse(dateBody(await getSettings()), req.body));
   ok(res, result, result.duplicate ? 200 : 201);
 });
 
@@ -121,7 +122,8 @@ conversationsRouter.put('/:id/mute', async (req, res) => {
 export const gifsRouter = Router();
 
 gifsRouter.get('/', async (req, res) => {
-  const query = parse(z.object({ q: z.string().trim().max(50).optional(), offset: z.coerce.number().int().min(0).max(500).default(0) }), req.query);
+  const s = await getSettings();
+  const query = parse(z.object({ q: z.string().trim().max(s['messages.gif_query_max']).optional(), offset: z.coerce.number().int().min(0).max(500).default(0) }), req.query);
   ok(res, { ...(await findGifs(req.user.user_id, query)), attribution: 'Powered by GIPHY' });
 });
 

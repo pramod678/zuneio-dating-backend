@@ -17,11 +17,11 @@ if (documentProvider) input.STORAGE_PROVIDER = documentProvider;
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().default(4000),
-  PUBLIC_BASE_URL: z.string().url().default('http://localhost:4000'),
+  PORT: z.coerce.number().int().min(1).max(65535),
+  PUBLIC_BASE_URL: z.string().url(),
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().min(1),
-  CORS_ORIGINS: z.string().default('http://localhost:3100'),
+  CORS_ORIGINS: z.string(),
   // Express "trust proxy": hops of load balancers in front of the API (needed for real client IPs).
   TRUST_PROXY: z.string().default('1'),
   LOG_LEVEL: z.string().default('info'),
@@ -76,7 +76,8 @@ const schema = z.object({
   // s3 = Amazon S3 (or another S3-compatible service via S3_ENDPOINT); r2 = Cloudflare R2. Files are always
   // private: members and staff get short-lived signed links, never a public bucket URL.
   STORAGE_PROVIDER: z.enum(['local', 's3', 'r2']).default('local'),
-  LOCAL_STORAGE_DIR: z.string().default('./.storage'),
+  // Required with STORAGE_PROVIDER=local.
+  LOCAL_STORAGE_DIR: optional(z.string().min(1)),
   S3_AWS_REGION: optional(z.string().regex(/^[a-z0-9-]+$/, 'an AWS region, e.g. ap-south-1')),
   S3_AWS_ACCESS_KEY: optional(z.string().min(16)),
   S3_AWS_ACCESS_SECRET_KEY: optional(z.string().min(16)),
@@ -116,7 +117,7 @@ const schema = z.object({
   // Which apps open Razorpay checkout in the app (comma-separated: android, ios). Store rules for digital
   // goods apply: Google Play needs user-choice billing enrolment; the App Store generally refuses it.
   RAZORPAY_IN_APP_PLATFORMS: z.string().default('android').refine((v) => splitList(v).every((x) => ['android', 'ios'].includes(x)), 'comma-separated: android, ios'),
-  RAZORPAY_CHECKOUT_NAME: z.string().min(1).max(60).default('Zuneio'),
+  RAZORPAY_CHECKOUT_NAME: optional(z.string().min(1).max(60)),
   FCM_SERVICE_ACCOUNT_FILE: optional(z.string()),
   ERROR_REPORTER: z.enum(['log', 'webhook']).default('log'),
   ERROR_REPORTER_WEBHOOK_URL: optional(z.string().url()),
@@ -133,7 +134,7 @@ const schema = z.object({
     .transform((v) => v === 'true'),
 
   // Named grievance contact shown in the app (FR-ACC-05; India IT Rules 2021 rule 3(2)). Required in production.
-  GRIEVANCE_OFFICER_NAME: z.string().default('Grievance Officer'),
+  GRIEVANCE_OFFICER_NAME: z.string().min(1),
   GRIEVANCE_OFFICER_EMAIL: optional(z.string().email()),
 
   // Invite links shared by members: `${INVITE_LINK_BASE}/<code>`. Unset = members share the code only.
@@ -143,13 +144,12 @@ const schema = z.object({
   // client ID of the shared zuneio-musix-studio project (the app's GOOGLE_SERVER_CLIENT_ID); empty turns Google
   // sign-in off. Apple = the iOS bundle ID.
   GOOGLE_CLIENT_IDS: z.string().default(''),
-  APPLE_CLIENT_IDS: z.string().default('com.zuneio.zuneio'),
+  APPLE_CLIENT_IDS: z.string(),
 
   // Policy pages the apps link to (sent in GET /config, so they can change without an app release).
-  // Placeholders until the real pages are live: replace them in the server's .env.
-  TERMS_URL: z.string().url().default('https://zuneio.app/terms'),
-  PRIVACY_URL: z.string().url().default('https://zuneio.app/privacy'),
-  GUIDELINES_URL: z.string().url().default('https://zuneio.app/community-guidelines'),
+  TERMS_URL: z.string().url(),
+  PRIVACY_URL: z.string().url(),
+  GUIDELINES_URL: z.string().url(),
 
   // Voice and video calls (FR-MSG-15). Media goes peer-to-peer over WebRTC; ICE servers help the two devices
   // connect. TURN uses coturn's shared-secret REST credentials (use-auth-secret / static-auth-secret), so the
@@ -166,9 +166,11 @@ const schema = z.object({
   // GIFs in chat (GIPHY). Unset = no GIF button. The key stays on the server: the app searches through the API.
   GIPHY_API_KEY: optional(z.string().min(16)),
 
-  TERMS_VERSION: z.string().default('2026-11-v1'),
-  PRIVACY_VERSION: z.string().default('2026-11-v1'),
-  MIN_APP_VERSION: z.string().default('0.1.0'),
+  TERMS_VERSION: z.string().min(1),
+  PRIVACY_VERSION: z.string().min(1),
+  MIN_APP_VERSION: z.string().min(1),
+  // Emergency services number shown in the app's safety screens.
+  EMERGENCY_NUMBER: z.string().regex(/^\d{2,6}$/, 'digits only, e.g. the national emergency number'),
 });
 
 const parsed = schema
@@ -182,6 +184,7 @@ const parsed = schema
     const need = (keys, why) => {
       for (const k of keys) if (!e[k]) ctx.addIssue({ code: 'custom', path: [k], message: `required ${why}` });
     };
+    if (e.STORAGE_PROVIDER === 'local') need(['LOCAL_STORAGE_DIR'], 'when STORAGE_PROVIDER=local');
     if (e.STORAGE_PROVIDER === 's3') {
       need(['S3_AWS_REGION', 'S3_AWS_ACCESS_KEY', 'S3_AWS_ACCESS_SECRET_KEY', 'S3_BUCKET_NAME', 'S3_SERVER_SIDE_ENCRYPTION'], 'when STORAGE_PROVIDER=s3');
       if (e.S3_SERVER_SIDE_ENCRYPTION === 'aws:kms') need(['S3_KMS_KEY_ID'], 'when S3_SERVER_SIDE_ENCRYPTION=aws:kms');
@@ -201,7 +204,7 @@ const parsed = schema
     if (e.NODE_ENV === 'production' && e.ENCRYPTION_ENABLED && /^(0123456789abcdef)+$/.test(e.ENCRYPTION_KEY ?? '')) {
       ctx.addIssue({ code: 'custom', path: ['ENCRYPTION_KEY'], message: 'replace the example key with your own random key in production' });
     }
-    if (e.RAZORPAY_ENABLED) need(['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET'], 'when RAZORPAY_ENABLED=true');
+    if (e.RAZORPAY_ENABLED) need(['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET', 'RAZORPAY_CHECKOUT_NAME'], 'when RAZORPAY_ENABLED=true');
     // Test keys take no real money: in production they would hand out plans for free.
     if (e.NODE_ENV === 'production' && e.RAZORPAY_ENABLED && e.RAZORPAY_KEY_ID?.startsWith('rzp_test_')) {
       ctx.addIssue({ code: 'custom', path: ['RAZORPAY_KEY_ID'], message: 'must be a live key (rzp_live_…) in production' });

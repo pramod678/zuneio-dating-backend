@@ -5,6 +5,7 @@ import { badRequest, notFound } from '../../common/errors.js';
 import { referenceCode, sealText } from '../../common/crypto.js';
 import { consume } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
+import { env } from '../../config/env.js';
 import { audit } from '../../common/audit.js';
 import { restrictionOf } from '../../middleware/auth.js';
 import { appealEligibility, memberAppealView } from '../appeals/appeals.service.js';
@@ -235,6 +236,6 @@ export async function safetyStatus(user) {
         appealable: appealEligibility(a, windowDays, now) === 'eligible',
         appeal: a.appeal ? memberAppealView(a.appeal) : null,
       })),
-    emergencyNumber: '112',
+    emergencyNumber: env.EMERGENCY_NUMBER,
   };
 }

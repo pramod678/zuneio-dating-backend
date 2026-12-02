@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../common/prisma.js';
 import { ok } from '../../common/response.js';
+import { getSettings } from '../../common/settings.js';
 import { parse } from '../../common/validate.js';
 import * as growth from './growth.service.js';
 
@@ -17,7 +18,8 @@ growthRouter.get('/invite', async (req, res) => {
 });
 
 growthRouter.post('/invites/redeem', async (req, res) => {
-  const { code } = parse(z.object({ code: z.string().trim().min(4).max(32) }), req.body);
+  const s = await getSettings();
+  const { code } = parse(z.object({ code: z.string().trim().min(4).max(s['growth.invite_code_max']) }), req.body);
   ok(res, await growth.redeemInvite(req.user, code, req));
 });
 

@@ -2,15 +2,16 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../common/prisma.js';
 import { ok } from '../../common/response.js';
+import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
 import { blockUser, createReport, safetyStatus, unblockUser } from './safety.service.js';
 
-const reportBody = z.object({
+const reportBody = (s) => z.object({
   reportedUserId: idParam,
   contentType: z.enum(['profile', 'photo', 'prompt', 'message', 'call']),
   contentRef: z.string().max(64).optional(),
   reasonCode: z.string().max(64),
-  details: z.string().trim().max(1000).optional(),
+  details: z.string().trim().max(s['reports.details_max']).optional(),
   alsoBlock: z.boolean().optional(),
 });
 
@@ -35,7 +36,7 @@ safetyRouter.get('/me/blocks', async (req, res) => {
 });
 
 safetyRouter.post('/reports', async (req, res) => {
-  const body = parse(reportBody, req.body);
+  const body = parse(reportBody(await getSettings()), req.body);
   const key = req.get('idempotency-key');
   const idempotencyKey = key && /^[\w-]{8,64}$/.test(key) ? key : undefined;
   ok(res, await createReport(req.user.user_id, body, idempotencyKey), 201);

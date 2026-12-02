@@ -5,7 +5,7 @@ import { ok } from '../../../common/response.js';
 import { parse } from '../../../common/validate.js';
 import { notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
-import { getSettings, invalidateSettings, SETTING_DEFAULTS } from '../../../common/settings.js';
+import { getSettings, invalidateSettings, SETTING_DEFAULTS, SETTING_RANGES } from '../../../common/settings.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
 
 /**
@@ -29,7 +29,8 @@ configRouter.get('/config/settings', configGuard, async (req, res) => {
 configRouter.put('/config/settings/:key', configGuard, async (req, res) => {
   const key = req.params.key;
   if (!(key in SETTING_DEFAULTS)) throw notFound();
-  const { value } = parse(z.object({ value: z.number().int().min(0).max(100_000_000) }), req.body);
+  const [min, max] = SETTING_RANGES[key] ?? [0, 100_000_000];
+  const { value } = parse(z.object({ value: z.number().int().min(min).max(max) }), req.body);
   const before = (await getSettings())[key];
   await prisma.tbl_app_setting.upsert({
     where: { setting_key: key },

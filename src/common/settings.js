@@ -87,6 +87,61 @@ export const SETTING_DEFAULTS = {
   'calls.starts_per_hour': 20,
   // Unanswered calls to the same member in an hour before further calls to them are refused.
   'calls.unanswered_per_member_per_hour': 3,
+  // Field lengths and choices. Enforced by the API and sent to the app in GET /config.
+  'profile.name_max': 30,
+  'profile.pronouns_max': 30,
+  'profile.bio_max': 500,
+  'profile.education_max': 100,
+  'profile.profession_max': 100,
+  'profile.interests_max': 10,
+  'profile.prompts_max': 3,
+  'profile.prompt_answer_max': 200,
+  'preferences.age_max': 99,
+  'preferences.distance_min_km': 2,
+  'preferences.distance_max_km': 200,
+  'likes.note_max': 140,
+  'messages.date_place_max': 120,
+  'messages.date_note_max': 200,
+  'messages.gif_query_max': 50,
+  'reports.details_max': 1000,
+  'appeals.statement_min': 20,
+  'appeals.statement_max': 2000,
+  'support.subject_max': 120,
+  'support.message_max': 4000,
+  'account.deletion_reason_max': 500,
+  'growth.invite_code_max': 32,
+  'verification.max_bytes': 10 * 1024 * 1024,
+};
+
+/**
+ * Allowed values for settings whose wrong value would lock members out of a form. The minimum and
+ * maximum of a pair have separate ranges, so they can never cross.
+ */
+const TEXT = [1, 20_000];
+export const SETTING_RANGES = {
+  'profile.name_max': TEXT,
+  'profile.pronouns_max': TEXT,
+  'profile.bio_max': TEXT,
+  'profile.education_max': TEXT,
+  'profile.profession_max': TEXT,
+  'profile.interests_max': [1, 100],
+  'profile.prompts_max': [1, 100],
+  'profile.prompt_answer_max': TEXT,
+  'preferences.age_max': [19, 120],
+  'preferences.distance_min_km': [1, 50],
+  'preferences.distance_max_km': [51, 20_000],
+  'likes.note_max': TEXT,
+  'messages.date_place_max': TEXT,
+  'messages.date_note_max': TEXT,
+  'messages.gif_query_max': [1, 500],
+  'reports.details_max': TEXT,
+  'appeals.statement_min': [1, 500],
+  'appeals.statement_max': [501, 20_000],
+  'support.subject_max': [3, 1000],
+  'support.message_max': [10, 20_000],
+  'account.deletion_reason_max': TEXT,
+  'growth.invite_code_max': [4, 100],
+  'verification.max_bytes': [100_000, 100_000_000],
 };
 
 let cache = null;

@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 import { prisma } from '../../common/prisma.js';
+import { getSettings } from '../../common/settings.js';
 import { logger } from '../../common/logger.js';
 import { openText, sealText } from '../../common/crypto.js';
 import { badRequest } from '../../common/errors.js';
@@ -16,11 +17,10 @@ import { normalizeBody } from '../chat/chat.service.js';
 import { analyzeMessage } from '../chat/chat.safety.js';
 import { messageContext } from '../chat/message.codec.js';
 
-export const NOTE_MAX = 140;
-
 /** Request shape on POST /discovery/action. */
 export const likeNoteFields = {
-  note: z.string().max(NOTE_MAX * 4).optional(),
+  // The exact limit (likes.note_max) is checked in prepareLikeNote, counting characters; this only bounds the size.
+  note: z.string().max(80_000).optional(),
   likedItem: z.object({ type: z.enum(['photo', 'prompt']), id: z.string().regex(/^\d{1,19}$/) }).optional(),
 };
 
@@ -32,7 +32,8 @@ const likeContext = (actorId, targetId) => `like:${actorId}:${targetId}`;
  */
 export async function prepareLikeNote(actorId, targetId, { note, likedItem } = {}) {
   const text = normalizeBody(note ?? '');
-  if ([...text].length > NOTE_MAX) throw badRequest('LIKE_NOTE_TOO_LONG', `Notes can be up to ${NOTE_MAX} characters`);
+  const max = (await getSettings())['likes.note_max'];
+  if ([...text].length > max) throw badRequest('LIKE_NOTE_TOO_LONG', `Notes can be up to ${max} characters`);
   if (text && analyzeMessage(text).length) {
     throw badRequest('LIKE_NOTE_NOT_ALLOWED', 'Keep your note on Zuneio: no links, numbers, social handles or payment requests until you match.');
   }

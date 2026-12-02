@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../common/prisma.js';
 import { ok } from '../../common/response.js';
+import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
 import { notFound } from '../../common/errors.js';
 import { memberAppealView, submitAppeal } from './appeals.service.js';
@@ -10,7 +11,8 @@ import { memberAppealView, submitAppeal } from './appeals.service.js';
 export const appealsRouter = Router();
 
 appealsRouter.post('/', async (req, res) => {
-  const body = parse(z.object({ actionId: idParam, statement: z.string().trim().min(20).max(2000) }), req.body);
+  const s = await getSettings();
+  const body = parse(z.object({ actionId: idParam, statement: z.string().trim().min(s['appeals.statement_min']).max(s['appeals.statement_max']) }), req.body);
   ok(res, await submitAppeal(req.user, body), 201);
 });
 

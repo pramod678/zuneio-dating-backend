@@ -35,8 +35,6 @@ export const REJECTION_REASONS = {
   other: 'We couldn’t verify this selfie. You can try again.',
 };
 
-const MAX_SELFIE_BYTES = 10 * 1024 * 1024;
-
 export function verificationView(user, latest) {
   const verified = Boolean(user.photo_verified_at);
   const base = { verified, verifiedAt: user.photo_verified_at ?? null, status: latest?.status ?? null };
@@ -68,7 +66,7 @@ export async function startVerification(user, { mimeType, sizeBytes }, req) {
   const approvedPhotos = await prisma.tbl_profile_media.count({ where: { user_id: user.user_id, is_deleted: false, moderation_status: 'approved' } });
   if (!approvedPhotos) throw badRequest('VERIFY_NEEDS_PHOTO', 'Add a profile photo that clearly shows you first. We compare your selfie with it.');
   if (!ALLOWED_MIME.includes(mimeType)) throw badRequest('VERIFY_INVALID_FILE', 'Use a JPEG, PNG, WebP or HEIC photo');
-  if (sizeBytes > MAX_SELFIE_BYTES) throw badRequest('VERIFY_INVALID_FILE', 'This photo is too large');
+  if (sizeBytes > (await getSettings())['verification.max_bytes']) throw badRequest('VERIFY_INVALID_FILE', 'This photo is too large');
   const latest = await latestFor(user.user_id);
   if (latest?.status === 'pending') throw conflict('VERIFY_IN_REVIEW', 'Your selfie is already being reviewed');
 

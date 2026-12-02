@@ -5,7 +5,7 @@ import { ok } from '../common/response.js';
 import { getSettings } from '../common/settings.js';
 import { authenticate, notSuspended, requireActiveMember } from '../middleware/auth.js';
 import { authRouter, sessionsRouter } from '../modules/auth/auth.routes.js';
-import { catalogueRouter, meRouter } from '../modules/profiles/profiles.routes.js';
+import { catalogueRouter, meRouter, MIN_AGE } from '../modules/profiles/profiles.routes.js';
 import { mediaRouter } from '../modules/media/media.routes.js';
 import { discoveryRouter } from '../modules/discovery/discovery.routes.js';
 import { matchesRouter, usersRouter } from '../modules/matches/matches.routes.js';
@@ -34,7 +34,7 @@ apiRouter.get('/config', async (req, res) => {
     termsVersion: env.TERMS_VERSION,
     privacyVersion: env.PRIVACY_VERSION,
     legal: { termsUrl: env.TERMS_URL, privacyUrl: env.PRIVACY_URL, guidelinesUrl: env.GUIDELINES_URL },
-    emergencyNumber: '112',
+    emergencyNumber: env.EMERGENCY_NUMBER,
     limits: {
       minApprovedPhotos: s['discovery.min_approved_photos'],
       maxPhotos: s['discovery.max_photos'],
@@ -47,6 +47,30 @@ apiRouter.get('/config', async (req, res) => {
       forwardMaxChats: s['messages.forward_max_chats'],
       forwardReceivedMedia: Boolean(s['messages.forward_received_media']),
       passCooldownDays: s['discovery.pass_cooldown_days'],
+      nameMax: s['profile.name_max'],
+      pronounsMax: s['profile.pronouns_max'],
+      bioMax: s['profile.bio_max'],
+      educationMax: s['profile.education_max'],
+      professionMax: s['profile.profession_max'],
+      interestsMax: s['profile.interests_max'],
+      promptsMax: s['profile.prompts_max'],
+      promptAnswerMax: s['profile.prompt_answer_max'],
+      ageMin: MIN_AGE,
+      ageMax: s['preferences.age_max'],
+      distanceMinKm: s['preferences.distance_min_km'],
+      distanceMaxKm: s['preferences.distance_max_km'],
+      likeNoteMax: s['likes.note_max'],
+      datePlaceMax: s['messages.date_place_max'],
+      dateNoteMax: s['messages.date_note_max'],
+      gifQueryMax: s['messages.gif_query_max'],
+      reportDetailsMax: s['reports.details_max'],
+      appealMin: s['appeals.statement_min'],
+      appealMax: s['appeals.statement_max'],
+      supportSubjectMax: s['support.subject_max'],
+      supportMessageMax: s['support.message_max'],
+      deletionReasonMax: s['account.deletion_reason_max'],
+      inviteCodeMax: s['growth.invite_code_max'],
+      selfieMaxBytes: s['verification.max_bytes'],
     },
     realtimePath: '/realtime',
     grievanceOfficer: supportMeta().grievanceOfficer,

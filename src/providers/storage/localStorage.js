@@ -7,7 +7,8 @@ import { env } from '../../config/env.js';
  * DEV ONLY: stores objects on the local disk and issues signed URLs served by
  * src/routes/devStorage.routes.js. Mirrors the S3 signed-URL flow (SRS §5.3).
  */
-const root = path.resolve(env.LOCAL_STORAGE_DIR);
+// Set whenever STORAGE_PROVIDER=local (env.js); unset and unused with other providers.
+const root = path.resolve(env.LOCAL_STORAGE_DIR ?? '.');
 
 function safePath(key) {
   const full = path.resolve(root, key);

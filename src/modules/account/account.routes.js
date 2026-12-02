@@ -48,7 +48,8 @@ accountRouter.post('/reactivate', async (req, res) => {
 });
 
 accountRouter.post('/deletion', async (req, res) => {
-  const b = parse(z.object({ code, reason: z.string().trim().max(500).optional() }).strict(), req.body);
+  const s = await getSettings();
+  const b = parse(z.object({ code, reason: z.string().trim().max(s['account.deletion_reason_max']).optional() }).strict(), req.body);
   await account.requestDeletion(req.user, b, req);
   ok(res, await accountView({ ...req.user, account_status: 'deletion_pending' }), 201);
 });
