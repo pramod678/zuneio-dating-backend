@@ -63,8 +63,10 @@ export async function memberStatus(user) {
 export async function startVerification(user, { mimeType, sizeBytes }, req) {
   const fresh = await prisma.tbl_user_master.findUnique({ where: { user_id: user.user_id } });
   if (fresh.photo_verified_at) throw conflict('VERIFY_ALREADY_VERIFIED', 'You’re already verified');
-  const approvedPhotos = await prisma.tbl_profile_media.count({ where: { user_id: user.user_id, is_deleted: false, moderation_status: 'approved' } });
-  if (!approvedPhotos) throw badRequest('VERIFY_NEEDS_PHOTO', 'Add a profile photo that clearly shows you first. We compare your selfie with it.');
+  // Photos still being checked or waiting for review count too, so new members can verify during onboarding
+  // (right after uploading); the reviewer sees which photos aren't approved yet.
+  const photos = await prisma.tbl_profile_media.count({ where: { user_id: user.user_id, is_deleted: false, moderation_status: { in: ['approved', 'pending_review', 'processing'] } } });
+  if (!photos) throw badRequest('VERIFY_NEEDS_PHOTO', 'Add a profile photo that clearly shows you first. We compare your selfie with it.');
   if (!ALLOWED_MIME.includes(mimeType)) throw badRequest('VERIFY_INVALID_FILE', 'Use a JPEG, PNG, WebP or HEIC photo');
   if (sizeBytes > (await getSettings())['verification.max_bytes']) throw badRequest('VERIFY_INVALID_FILE', 'This photo is too large');
   const latest = await latestFor(user.user_id);

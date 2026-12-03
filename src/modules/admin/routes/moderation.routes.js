@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { cursorQuery, idParam, pageOf, parse } from '../../../common/validate.js';
+import { cursorQuery, idParam, pageOf, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { conflict, forbidden, notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { redis } from '../../../common/redis.js';
@@ -43,11 +43,13 @@ function caseSummary(c) {
 }
 
 moderationRouter.get('/moderation/cases', requirePermission('moderation.view'), async (req, res) => {
-  const { cursor, limit, status, assigned, caseType } = parse(
-    cursorQuery.extend({
+  const { skip, limit, status, assigned, caseType, priority, origin } = parse(
+    pageQuery.extend({
       status: z.enum(['active', 'open', 'in_review', 'escalated', 'actioned', 'dismissed']).default('active'),
       assigned: z.enum(['me', 'unassigned', 'any']).default('any'),
       caseType: z.enum(['child_safety', 'harassment', 'scam', 'content']).optional(),
+      priority: z.coerce.number().int().min(0).max(2).optional(),
+      origin: z.enum(['automated', 'member_report']).optional(),
     }),
     req.query,
   );
@@ -55,18 +57,19 @@ moderationRouter.get('/moderation/cases', requirePermission('moderation.view'), 
     status: status === 'active' ? { in: ['open', 'in_review', 'escalated'] } : status,
     ...(assigned === 'me' ? { assigned_admin_id: req.admin.admin_id } : assigned === 'unassigned' ? { assigned_admin_id: null } : {}),
     ...(caseType ? { case_type: caseType } : {}),
-    ...(cursor ? { case_id: { lt: BigInt(cursor) } } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(origin ? { origin } : {}),
   };
   // Priority queue: most urgent first, then oldest deadline (FR-SAFE-06).
-  const rows = await prisma.tbl_moderation_case.findMany({
+  const { rows, meta } = await paginate(prisma.tbl_moderation_case, {
     where,
     include: { subject: { include: { profile: { select: { display_name: true } } } }, assigned_admin: true, _count: { select: { reports: true } } },
     // Within a priority, auto-flagged cases come first (SRS §3.5).
     orderBy: status === 'active' ? [{ priority: 'asc' }, { origin: 'asc' }, { due_at: 'asc' }, { case_id: 'desc' }] : [{ case_id: 'desc' }],
-    take: limit + 1,
+    skip,
+    limit,
   });
-  const page = pageOf(rows, limit, (c) => c.case_id);
-  ok(res, { nextCursor: status === 'active' ? null : page.nextCursor, items: page.items.map(caseSummary) });
+  ok(res, { ...meta, items: rows.map(caseSummary) });
 });
 
 moderationRouter.get('/moderation/cases/:id', requirePermission('moderation.view'), async (req, res) => {
@@ -221,17 +224,17 @@ moderationRouter.post('/moderation/cases/:id/action', requirePermission('moderat
 });
 
 moderationRouter.get('/reports', requirePermission('moderation.view'), async (req, res) => {
-  const { cursor, limit } = parse(cursorQuery, req.query);
-  const rows = await prisma.tbl_user_report.findMany({
-    where: cursor ? { report_id: { lt: BigInt(cursor) } } : {},
+  const { skip, limit } = parse(pageQuery, req.query);
+  const { rows, meta } = await paginate(prisma.tbl_user_report, {
+    where: {},
     include: { case: { select: { status: true } } },
     orderBy: { report_id: 'desc' },
-    take: limit + 1,
+    skip,
+    limit,
   });
-  const page = pageOf(rows, limit, (r) => r.report_id);
   ok(res, {
-    nextCursor: page.nextCursor,
-    items: page.items.map((r) => ({
+    ...meta,
+    items: rows.map((r) => ({
       reportId: r.report_id.toString(),
       referenceCode: r.reference_code,
       reporterUserId: r.reporter_user_id.toString(),
@@ -246,16 +249,16 @@ moderationRouter.get('/reports', requirePermission('moderation.view'), async (re
 });
 
 moderationRouter.get('/moderation/media', requirePermission('moderation.media_review'), async (req, res) => {
-  const { limit } = parse(cursorQuery, req.query);
-  const rows = await prisma.tbl_profile_media.findMany({
+  const { skip, limit } = parse(pageQuery, req.query);
+  const { rows, meta } = await paginate(prisma.tbl_profile_media, {
     where: { moderation_status: 'pending_review', is_deleted: false },
     include: { user: { include: { profile: { select: { display_name: true, date_of_birth: true } } } } },
-    orderBy: { created_date: 'asc' },
-    take: limit,
+    orderBy: [{ created_date: 'asc' }, { media_id: 'asc' }],
+    skip,
+    limit,
   });
-  const total = await prisma.tbl_profile_media.count({ where: { moderation_status: 'pending_review', is_deleted: false } });
   ok(res, {
-    total,
+    ...meta,
     items: rows.map((m) => ({
       mediaId: m.media_id.toString(),
       userId: m.user_id.toString(),
@@ -335,16 +338,19 @@ moderationRouter.delete('/moderation/cases/:id/break-glass', breakGlass, async (
 moderationRouter.get('/moderation/cases/:id/conversations', breakGlass, async (req, res) => {
   const c = await requireGrant(req, parse(idParam, req.params.id));
   const subject = c.subject_user_id;
-  const rows = await prisma.tbl_conversation.findMany({
+  const { skip, limit } = parse(pageQuery, req.query);
+  const { rows, meta } = await paginate(prisma.tbl_conversation, {
     where: { match: { OR: [{ user_low_id: subject }, { user_high_id: subject }] } },
     include: {
       match: { include: { user_low: { include: { profile: { select: { display_name: true } } } }, user_high: { include: { profile: { select: { display_name: true } } } } } },
       _count: { select: { messages: true } },
     },
-    orderBy: { last_message_at: 'desc' },
-    take: 100,
+    orderBy: [{ last_message_at: 'desc' }, { conversation_id: 'desc' }],
+    skip,
+    limit,
   });
   ok(res, {
+    ...meta,
     items: rows.map((conv) => {
       const other = conv.match.user_low_id === subject ? conv.match.user_high : conv.match.user_low;
       return {

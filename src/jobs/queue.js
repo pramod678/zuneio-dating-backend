@@ -35,6 +35,17 @@ export async function enqueue(name, data, opts = {}) {
   });
 }
 
+/** Enqueue many jobs of one kind in one round trip (campaign pushes). */
+export async function enqueueMany(name, list, opts = {}) {
+  if (!list.length) return;
+  if (env.JOBS_INLINE) {
+    for (const data of list) await enqueue(name, data, opts);
+    return;
+  }
+  queue ??= new Queue(QUEUE_NAME, { connection: queueConnection() });
+  await queue.addBulk(list.map((data) => ({ name, data, opts: { attempts: 5, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 1000, removeOnFail: false, ...opts } })));
+}
+
 /** Queue depth by state; "failed" jobs are the dead-letter set to alert on (SRS §9). */
 const queueDepth = new client.Gauge({ name: 'zuneio_queue_jobs', help: 'Background jobs by state', labelNames: ['state'], registers: [registry] });
 

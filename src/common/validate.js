@@ -30,3 +30,27 @@ export function pageOf(rows, limit, idOf) {
   const items = hasMore ? rows.slice(0, limit) : rows;
   return { items, nextCursor: hasMore ? idOf(items[items.length - 1]).toString() : null };
 }
+
+/** Server-side pagination for admin lists: ?skip=0&limit=25 (limit at most 100). */
+export const pageQuery = z.object({
+  skip: z.coerce.number().int().min(0).max(10_000_000).default(0),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
+/** The response fields for a skip/limit window over `total` rows. */
+export const pageMeta = (skip, limit, total) => ({ skip, limit, total, page: Math.floor(skip / limit) + 1, totalPages: Math.max(1, Math.ceil(total / limit)) });
+
+/** Slices an in-memory list the same way, for lists built in code rather than read from one table. */
+export const pageOfList = (list, { skip, limit }) => ({ rows: list.slice(skip, skip + limit), meta: pageMeta(skip, limit, list.length) });
+
+/**
+ * One skip/limit window of `delegate` (a Prisma model) plus the total, counted in the database.
+ * Returns { rows, meta }; meta ({ skip, limit, total, page, totalPages }) spreads into the response.
+ */
+export async function paginate(delegate, { where, orderBy, include, select, skip, limit }) {
+  const [total, rows] = await Promise.all([
+    delegate.count({ where }),
+    delegate.findMany({ where, orderBy, ...(include && { include }), ...(select && { select }), skip, take: limit }),
+  ]);
+  return { rows, meta: pageMeta(skip, limit, total) };
+}

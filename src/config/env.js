@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseServiceAccount } from '../providers/push/serviceAccount.js';
 
 // Empty values in .env files mean "not set".
 const optional = (type) => z.preprocess((v) => (v === '' ? undefined : v), type.optional());
@@ -112,7 +113,8 @@ const schema = z.object({
   R2_PUBLIC_URL: optional(z.url({ protocol: /^https?$/ })),
   // Largest file the server reads back from the bucket (uploads are checked when processed).
   STORAGE_MAX_READ_BYTES: z.coerce.number().int().min(1_000_000).default(25_000_000),
-  PUSH_PROVIDER: z.enum(['console', 'fcm']).default('console'),
+  // Push: fcm when FIREBASE_SERVICE_ACCOUNT is set, otherwise console (logged only). Set to force one.
+  PUSH_PROVIDER: z.enum(['console', 'fcm']).optional(),
   MODERATION_PROVIDER: z.enum(['manual', 'rekognition']).default('manual'),
   // manual = staff review queue. A vendor (liveness / face match) needs an adapter (D-03).
   VERIFICATION_PROVIDER: z.enum(['manual', 'vendor']).default('manual'),
@@ -130,6 +132,9 @@ const schema = z.object({
   // goods apply: Google Play needs user-choice billing enrolment; the App Store generally refuses it.
   RAZORPAY_IN_APP_PLATFORMS: z.string().default('android').refine((v) => splitList(v).every((x) => ['android', 'ios'].includes(x)), 'comma-separated: android, ios'),
   RAZORPAY_CHECKOUT_NAME: optional(z.string().min(1).max(60)),
+  // Firebase service-account key: the JSON (one line), base64 of it, or a path to the .json file. Secret.
+  // Empty = push off. FCM_SERVICE_ACCOUNT_FILE (a path) is the older name and still works.
+  FIREBASE_SERVICE_ACCOUNT: optional(z.string()),
   FCM_SERVICE_ACCOUNT_FILE: optional(z.string()),
   ERROR_REPORTER: z.enum(['log', 'webhook']).default('log'),
   ERROR_REPORTER_WEBHOOK_URL: optional(z.string().url()),
@@ -189,13 +194,25 @@ const schema = z.object({
   EMERGENCY_NUMBER: z.string().regex(/^\d{2,6}$/, 'digits only, e.g. the national emergency number'),
 });
 
+let firebaseServiceAccount = null;
 const parsed = schema
   .superRefine((e, ctx) => {
     if (e.SHUTDOWN_DRAIN_MS >= e.SHUTDOWN_TIMEOUT_MS) {
       ctx.addIssue({ code: 'custom', path: ['SHUTDOWN_DRAIN_MS'], message: 'must be shorter than SHUTDOWN_TIMEOUT_MS' });
     }
-    if (e.PUSH_PROVIDER === 'fcm' && !e.FCM_SERVICE_ACCOUNT_FILE) {
-      ctx.addIssue({ code: 'custom', path: ['FCM_SERVICE_ACCOUNT_FILE'], message: 'required when PUSH_PROVIDER=fcm' });
+    const firebaseKey = e.FIREBASE_SERVICE_ACCOUNT || e.FCM_SERVICE_ACCOUNT_FILE;
+    if (e.PUSH_PROVIDER === 'fcm' && !firebaseKey) {
+      ctx.addIssue({ code: 'custom', path: ['FIREBASE_SERVICE_ACCOUNT'], message: 'required when PUSH_PROVIDER=fcm' });
+    }
+    if (firebaseKey && e.PUSH_PROVIDER !== 'console') {
+      try {
+        firebaseServiceAccount = parseServiceAccount(firebaseKey);
+      } catch (err) {
+        const key = e.FIREBASE_SERVICE_ACCOUNT ? 'FIREBASE_SERVICE_ACCOUNT' : 'FCM_SERVICE_ACCOUNT_FILE';
+        // Locally a missing or broken key only switches push off; production must not start without it.
+        if (e.NODE_ENV === 'production' || e.PUSH_PROVIDER === 'fcm') ctx.addIssue({ code: 'custom', path: [key], message: err.message });
+        else console.warn(`${key} ${err.message}: push notifications are only logged until it is fixed.`);
+      }
     }
     const need = (keys, why) => {
       for (const k of keys) if (!e[k]) ctx.addIssue({ code: 'custom', path: [k], message: `required ${why}` });
@@ -252,6 +269,9 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+env.PUSH_PROVIDER ??= firebaseServiceAccount ? 'fcm' : 'console';
+/** The parsed Firebase key when push goes through FCM (see FIREBASE_SERVICE_ACCOUNT). */
+export { firebaseServiceAccount };
 export const isProd = env.NODE_ENV === 'production';
 export const isTest = env.NODE_ENV === 'test';
 export const iceStunUrls = splitList(env.ICE_STUN_URLS);

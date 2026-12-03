@@ -13,6 +13,7 @@ import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { ADMIN_COOKIE, adminSession, mfaSatisfied, requireMfa } from '../../middleware/adminAuth.js';
 import { hashPassword, passwordProblem, verifyPassword } from './password.js';
+import { verifyProviderToken } from '../auth/auth.social.js';
 
 authenticator.options = { window: 1 };
 const MAX_FAILED = 5;
@@ -71,17 +72,44 @@ adminAuthRouter.post('/login', async (req, res) => {
     throw invalid;
   }
 
+  // Legacy bcrypt (or weaker Argon2) hashes are upgraded transparently on a correct password.
+  await startSession(req, res, admin, { method: 'password', ...(check.needsRehash ? { password_hash: await hashPassword(password) } : {}) });
+});
+
+/**
+ * "Continue with Google" for staff: the browser gets a Google ID token (NEXT_PUBLIC_GOOGLE_CLIENT_ID)
+ * and the API checks it against Google's keys and GOOGLE_CLIENT_IDS. It signs in only an existing,
+ * active staff account with the same verified email: it never creates staff, and two-step
+ * verification still follows when ADMIN_MFA_ENABLED=true.
+ */
+adminAuthRouter.post('/login/google', async (req, res) => {
+  const { credential } = parse(z.object({ credential: z.string().min(20).max(8192) }), req.body);
+  const perIp = (await getSettings())['admin.login_per_ip_per_15min'];
+  await consume(`admin:login:ip:${req.ip}`, perIp, 900, 'ADMIN_LOGIN_RATE_LIMITED', 'Too many sign-in attempts. Try again later.');
+
+  const email = await verifyProviderToken('google', credential);
+  const admin = await prisma.tbl_admin_user.findUnique({ where: { email } });
+  if (!admin || admin.status !== 'active' || admin.is_deleted) {
+    throw unauthorized('ADMIN_GOOGLE_NOT_STAFF', 'This Google account is not a staff account. Use your work email, or ask an administrator to add you.');
+  }
+  if (admin.locked_until && admin.locked_until > new Date()) {
+    throw forbidden('ADMIN_LOCKED', 'This account is temporarily locked after failed attempts');
+  }
+  await startSession(req, res, admin, { method: 'google' });
+});
+
+/** Opens a console session after a successful sign-in (password or Google) and says where to go next. */
+async function startSession(req, res, admin, { method, ...extraData }) {
   const token = randomToken(32);
   await prisma.$transaction([
     prisma.tbl_admin_user.update({
       where: { admin_id: admin.admin_id },
-      // Legacy bcrypt (or weaker Argon2) hashes are upgraded transparently on a correct password.
       data: {
         failed_attempts: 0,
         locked_until: null,
-        // With MFA off the password is the whole sign-in; otherwise it is recorded after the code.
+        // With MFA off the sign-in is complete here; otherwise it is recorded after the code.
         ...(env.ADMIN_MFA_ENABLED ? {} : { last_login_at: new Date() }),
-        ...(check.needsRehash ? { password_hash: await hashPassword(password) } : {}),
+        ...extraData,
       },
     }),
     prisma.tbl_admin_session.create({
@@ -95,10 +123,11 @@ adminAuthRouter.post('/login', async (req, res) => {
     }),
   ]);
   res.cookie(ADMIN_COOKIE, token, cookieOptions());
-  if (!env.ADMIN_MFA_ENABLED) await audit({ actorType: 'admin', actorId: admin.admin_id, action: 'admin.sign_in', metadata: { mfa: 'off' }, req });
+  if (!env.ADMIN_MFA_ENABLED) await audit({ actorType: 'admin', actorId: admin.admin_id, action: 'admin.sign_in', metadata: { mfa: 'off', method }, req });
+  else if (method === 'google') await audit({ actorType: 'admin', actorId: admin.admin_id, action: 'admin.google_verified', req });
   const next = env.ADMIN_MFA_ENABLED ? (admin.mfa_enabled ? 'mfa_verify' : 'mfa_setup') : admin.must_change_password ? 'password' : 'console';
   ok(res, { mfaRequired: env.ADMIN_MFA_ENABLED, mfaEnrolled: admin.mfa_enabled, mustChangePassword: admin.must_change_password, next });
-});
+}
 
 // Everything below needs a (possibly not yet MFA-verified) session.
 adminAuthRouter.use(adminSession);

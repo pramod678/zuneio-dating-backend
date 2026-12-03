@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { cursorQuery, idParam, pageOf, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { badRequest, notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { hasPermission, requirePermission } from '../../../middleware/adminAuth.js';
@@ -17,10 +17,13 @@ import { enforcementBody, enforcementView, mask } from '../admin.shared.js';
 export const membersRouter = Router();
 
 membersRouter.get('/users', requirePermission('users.view'), async (req, res) => {
-  const { cursor, limit, q, status } = parse(
-    cursorQuery.extend({
+  const { skip, limit, q, status, activeWithinHours, joinedWithinDays } = parse(
+    pageQuery.extend({
       q: z.string().trim().max(254).optional(),
       status: z.enum(['onboarding', 'active', 'deactivated', 'deletion_pending', 'deleted', 'banned', 'restricted']).optional(),
+      // Dashboard links: members active in the last N hours, or who joined in the last N days.
+      activeWithinHours: z.coerce.number().int().min(1).max(8760).optional(),
+      joinedWithinDays: z.coerce.number().int().min(1).max(3650).optional(),
     }),
     req.query,
   );
@@ -35,19 +38,20 @@ membersRouter.get('/users', requirePermission('users.view'), async (req, res) =>
   if (status === 'banned') where.AND.push({ banned_at: { not: null } });
   else if (status === 'restricted') where.AND.push({ OR: [{ restricted_until: { gt: new Date() } }, { suspended_until: { gt: new Date() } }] });
   else if (status) where.AND.push({ account_status: status });
-  if (cursor) where.AND.push({ user_id: { lt: BigInt(cursor) } });
+  if (activeWithinHours) where.AND.push({ last_active_at: { gte: new Date(Date.now() - activeWithinHours * 3_600_000) } });
+  if (joinedWithinDays) where.AND.push({ created_date: { gte: new Date(Date.now() - joinedWithinDays * 86_400_000) } });
 
-  const rows = await prisma.tbl_user_master.findMany({
+  const { rows, meta } = await paginate(prisma.tbl_user_master, {
     where,
     include: { profile: { select: { display_name: true, date_of_birth: true, gender: true } } },
     orderBy: { user_id: 'desc' },
-    take: limit + 1,
+    skip,
+    limit,
   });
   const pii = hasPermission(req, 'users.view_pii');
-  const page = pageOf(rows, limit, (u) => u.user_id);
   ok(res, {
-    nextCursor: page.nextCursor,
-    items: page.items.map((u) => ({
+    ...meta,
+    items: rows.map((u) => ({
       userId: u.user_id.toString(),
       displayName: u.profile?.display_name ?? null,
       age: u.profile ? ageFromDob(u.profile.date_of_birth) : null,
@@ -74,8 +78,6 @@ membersRouter.get('/users/:id', requirePermission('users.view'), async (req, res
       lookups: { include: { lookup: true } },
       prompt_answers: { include: { prompt: true } },
       media: { where: { is_deleted: false }, orderBy: { display_order: 'asc' } },
-      enforcement_actions: { orderBy: { action_id: 'desc' }, take: 50 },
-      moderation_cases: { orderBy: { case_id: 'desc' }, take: 20 },
       visibility: true,
       deletion_requests: { orderBy: { request_id: 'desc' }, take: 1 },
       _count: { select: { reports_made: true, reports_received: true, blocks_received: true, likes_sent: true } },
@@ -125,7 +127,6 @@ membersRouter.get('/users/:id', requirePermission('users.view'), async (req, res
       blockedBy: u._count.blocks_received,
       likesSent: u._count.likes_sent,
     },
-    enforcement: u.enforcement_actions.map(enforcementView),
     hiddenFields: u.visibility?.hidden_fields ?? [],
     photoVerifiedAt: u.photo_verified_at,
     deletion: u.deletion_requests[0]
@@ -138,7 +139,6 @@ membersRouter.get('/users/:id', requirePermission('users.view'), async (req, res
         }
       : null,
     openSupportRequests: await prisma.tbl_support_ticket.count({ where: { user_id: id, status: { in: ['open', 'in_progress', 'waiting_on_member'] } } }),
-    cases: u.moderation_cases.map((c) => ({ caseId: c.case_id.toString(), caseType: c.case_type, status: c.status, priority: c.priority, createdAt: c.created_date })),
   });
 });
 
@@ -153,12 +153,15 @@ membersRouter.post('/users/:id/enforcement', async (req, res) => {
 // Enforcement approvals
 
 membersRouter.get('/enforcement/pending', requirePermission('enforcement.ban.approve'), async (req, res) => {
-  const rows = await prisma.tbl_enforcement_action.findMany({
+  const { skip, limit } = parse(pageQuery, req.query);
+  const { rows, meta } = await paginate(prisma.tbl_enforcement_action, {
     where: { approval_status: 'pending_approval' },
     include: { user: { include: { profile: { select: { display_name: true } } } } },
     orderBy: { action_id: 'asc' },
+    skip,
+    limit,
   });
-  ok(res, rows.map((a) => ({ ...enforcementView(a), displayName: a.user.profile?.display_name ?? null, requestedByMe: a.issued_by === req.admin.admin_id })));
+  ok(res, { ...meta, items: rows.map((a) => ({ ...enforcementView(a), displayName: a.user.profile?.display_name ?? null, requestedByMe: a.issued_by === req.admin.admin_id })) });
 });
 
 membersRouter.post('/enforcement/:id/decision', requirePermission('enforcement.ban.approve'), async (req, res) => {

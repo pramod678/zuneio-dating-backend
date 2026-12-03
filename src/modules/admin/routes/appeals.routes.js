@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { idParam, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { notFound } from '../../../common/errors.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
 import { decideAppeal } from '../../appeals/appeals.service.js';
@@ -37,14 +37,15 @@ function appealView(a, me) {
 }
 
 appealsRouter.get('/appeals', guard, async (req, res) => {
-  const { status } = parse(z.object({ status: z.enum(['pending', 'upheld', 'overturned']).default('pending') }), req.query);
-  const rows = await prisma.tbl_moderation_appeal.findMany({
+  const { status, skip, limit } = parse(pageQuery.extend({ status: z.enum(['pending', 'upheld', 'overturned']).default('pending') }), req.query);
+  const { rows, meta } = await paginate(prisma.tbl_moderation_appeal, {
     where: { status },
     include: appealInclude,
-    orderBy: status === 'pending' ? { due_at: 'asc' } : { decided_at: 'desc' },
-    take: 100,
+    orderBy: status === 'pending' ? [{ due_at: 'asc' }, { appeal_id: 'asc' }] : [{ decided_at: 'desc' }, { appeal_id: 'desc' }],
+    skip,
+    limit,
   });
-  ok(res, { items: rows.map((a) => appealView(a, req.admin.admin_id)) });
+  ok(res, { ...meta, items: rows.map((a) => appealView(a, req.admin.admin_id)) });
 });
 
 appealsRouter.get('/appeals/:id', guard, async (req, res) => {

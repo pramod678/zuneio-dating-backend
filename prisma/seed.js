@@ -62,11 +62,18 @@ const ICEBREAKERS = [
 ];
 
 async function main() {
+  // Built-in roles follow code, except ones staff changed in the console (updated_by set): those are
+  // left as they are ("Reset to default" in the console hands them back). super_admin always gets everything.
   for (const [roleKey, def] of Object.entries(ROLES)) {
+    const existing = await prisma.tbl_admin_role.findUnique({ where: { role_key: roleKey } });
+    if (existing?.updated_by && roleKey !== 'super_admin') {
+      console.log(`Role ${roleKey} was customised in the console; leaving its permissions unchanged`);
+      continue;
+    }
     const role = await prisma.tbl_admin_role.upsert({
       where: { role_key: roleKey },
       create: { role_key: roleKey, name: def.name },
-      update: { name: def.name },
+      update: { name: def.name, is_activated: true },
     });
     await prisma.tbl_admin_role_permission.deleteMany({ where: { role_id: role.role_id, permission_key: { notIn: def.permissions } } });
     for (const permission_key of def.permissions) {

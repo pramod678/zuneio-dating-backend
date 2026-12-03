@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { cursorQuery, idParam, pageOf, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
@@ -42,7 +42,7 @@ const listInclude = { user: { include: { profile: { select: { display_name: true
 
 supportAdminRouter.get('/support/tickets', canSupport, async (req, res) => {
   const q = parse(
-    cursorQuery.extend({
+    pageQuery.extend({
       status: z.enum(['active', ...STATUSES]).default('active'),
       category: z.enum(Object.keys(TICKET_CATEGORIES)).optional(),
       assigned: z.enum(['me', 'unassigned', 'any']).default('any'),
@@ -55,21 +55,20 @@ supportAdminRouter.get('/support/tickets', canSupport, async (req, res) => {
     ...(q.category ? { category: q.category } : {}),
     ...(q.userId ? { user_id: BigInt(q.userId) } : {}),
     ...(q.assigned === 'me' ? { assigned_admin_id: req.admin.admin_id } : q.assigned === 'unassigned' ? { assigned_admin_id: null } : {}),
-    ...(q.cursor ? { ticket_id: { lt: BigInt(q.cursor) } } : {}),
   };
   const active = q.status === 'active';
-  const rows = await prisma.tbl_support_ticket.findMany({
+  const { rows, meta } = await paginate(prisma.tbl_support_ticket, {
     where,
     include: listInclude,
     // Open work: most urgent first, then nearest deadline. History: newest first.
-    orderBy: active ? [{ priority: 'asc' }, { due_at: 'asc' }] : [{ ticket_id: 'desc' }],
-    take: active ? 200 : q.limit + 1,
+    orderBy: active ? [{ priority: 'asc' }, { due_at: 'asc' }, { ticket_id: 'asc' }] : [{ ticket_id: 'desc' }],
+    skip: q.skip,
+    limit: q.limit,
   });
-  const page = active ? { items: rows, nextCursor: null } : pageOf(rows, q.limit, (t) => t.ticket_id);
   const counts = await prisma.tbl_support_ticket.groupBy({ by: ['category'], where: { status: { in: OPEN_TICKET_STATUSES } }, _count: { _all: true } });
   ok(res, {
-    nextCursor: page.nextCursor,
-    items: page.items.map((t) => ticketSummary(t)),
+    ...meta,
+    items: rows.map((t) => ticketSummary(t)),
     openByCategory: Object.fromEntries(counts.map((c) => [c.category, c._count._all])),
     categories: Object.entries(TICKET_CATEGORIES).map(([key, c]) => ({ key, label: c.label })),
   });

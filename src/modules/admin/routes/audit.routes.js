@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { cursorQuery, pageOf, parse } from '../../../common/validate.js';
+import { pageQuery, paginate, parse } from '../../../common/validate.js';
 import { verifyAuditChain } from '../../../common/audit.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
 
@@ -10,8 +10,10 @@ import { requirePermission } from '../../../middleware/adminAuth.js';
 export const auditRouter = Router();
 
 auditRouter.get('/audit-log', requirePermission('audit.view'), async (req, res) => {
-  const { cursor, limit, action, objectType, objectId, actorId } = parse(
-    cursorQuery.extend({
+  const { skip, limit, action, objectType, objectId, actorId, untilId } = parse(
+    pageQuery.extend({
+      // Snapshot: later pages stay on the entries that existed when page 1 loaded, as new ones keep arriving.
+      untilId: z.string().regex(/^\d{1,19}$/).optional(),
       action: z.string().max(64).optional(),
       objectType: z.string().max(64).optional(),
       objectId: z.string().max(64).optional(),
@@ -19,21 +21,21 @@ auditRouter.get('/audit-log', requirePermission('audit.view'), async (req, res) 
     }),
     req.query,
   );
-  const rows = await prisma.tbl_audit_log.findMany({
+  const { rows, meta } = await paginate(prisma.tbl_audit_log, {
     where: {
       ...(action ? { action: { startsWith: action } } : {}),
       ...(objectType ? { object_type: objectType } : {}),
       ...(objectId ? { object_id: objectId } : {}),
       ...(actorId ? { actor_id: BigInt(actorId) } : {}),
-      ...(cursor ? { audit_id: { lt: BigInt(cursor) } } : {}),
+      ...(untilId ? { audit_id: { lte: BigInt(untilId) } } : {}),
     },
     orderBy: { audit_id: 'desc' },
-    take: limit + 1,
+    skip,
+    limit,
   });
-  const page = pageOf(rows, limit, (r) => r.audit_id);
   ok(res, {
-    nextCursor: page.nextCursor,
-    items: page.items.map((r) => ({
+    ...meta,
+    items: rows.map((r) => ({
       auditId: r.audit_id.toString(),
       actorType: r.actor_type,
       actorId: r.actor_id?.toString() ?? null,

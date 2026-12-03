@@ -5,6 +5,7 @@ import { growthSweep, notifyCityOpened } from '../modules/growth/growth.service.
 import { verificationSweep } from '../modules/verification/verification.service.js';
 import { reconcileSubscriptions } from '../modules/billing/billing.service.js';
 import { datesSweep } from '../modules/chat/chat.dates.js';
+import { campaignSweep, runCampaign } from '../modules/notifications/campaigns.service.js';
 
 /** Job name → handler. Handlers must be idempotent: jobs can be retried. */
 export const handlers = {
@@ -21,4 +22,7 @@ export const handlers = {
   'billing.reconcile': () => reconcileSubscriptions(),
   // Scheduled: "your date starts in about an hour" reminders.
   'dates.sweep': () => datesSweep(),
+  // Staff notification campaigns (admin Notifications page) and the sweep that starts scheduled ones.
+  'notification.campaign': ({ campaignId }) => runCampaign(BigInt(campaignId)),
+  'notifications.sweep': () => campaignSweep(),
 };

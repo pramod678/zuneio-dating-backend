@@ -3,7 +3,7 @@ import { badRequest } from '../../../common/errors.js';
 import { ok } from '../../../common/response.js';
 import { audit } from '../../../common/audit.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
-import { createItem, deleteItem, listItems, listMasters, removeItemImage, reorderItems, setItemImage, updateItem } from '../../masters/masters.service.js';
+import { createItem, deleteItem, listItems, listMasters, moveItem, removeItemImage, reorderItems, setItemImage, updateItem } from '../../masters/masters.service.js';
 
 /**
  * Master data: every reference list (interests, prompts, profile option lists, icebreakers, report
@@ -21,7 +21,7 @@ mastersRouter.get('/masters', async (req, res) => {
 });
 
 mastersRouter.get('/masters/:key', async (req, res) => {
-  ok(res, await listItems(req.params.key));
+  ok(res, await listItems(req.params.key, req.query));
 });
 
 mastersRouter.post('/masters/:key', async (req, res) => {
@@ -54,6 +54,12 @@ mastersRouter.put('/masters/:key/:id/image', express.raw({ type: ['image/jpeg', 
 mastersRouter.delete('/masters/:key/:id/image', async (req, res) => {
   const r = await removeItemImage(req.params.key, req.params.id, req.admin.admin_id);
   if (r.removed) await trail(req, 'image_removed', req.params.key, r.id);
+  ok(res, r);
+});
+
+mastersRouter.post('/masters/:key/:id/move', async (req, res) => {
+  const r = await moveItem(req.params.key, req.params.id, req.body);
+  await trail(req, 'reordered', req.params.key, r.id, { delta: req.body?.delta, order: r.order });
   ok(res, r);
 });
 

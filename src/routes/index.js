@@ -72,6 +72,7 @@ apiRouter.get('/config', async (req, res) => {
       inviteCodeMax: s['growth.invite_code_max'],
       selfieMaxBytes: s['verification.max_bytes'],
       faceCheckEnabled: s['verification.face_check_enabled'] === 1,
+      onboardingVerification: ['off', 'optional', 'required'][s['verification.onboarding_mode']] ?? 'optional',
       minFacePercent: s['verification.min_face_percent'],
       maxFaceTurnDegrees: s['verification.max_face_turn_degrees'],
     },

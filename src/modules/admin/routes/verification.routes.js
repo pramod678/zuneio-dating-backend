@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { cursorQuery, idParam, pageOf, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { storage } from '../../../providers/index.js';
@@ -38,25 +38,25 @@ verificationAdminRouter.get('/verification/meta', canReview, (req, res) => {
 });
 
 verificationAdminRouter.get('/verification/cases', canReview, async (req, res) => {
-  const q = parse(cursorQuery.extend({ status: z.enum(['pending', 'approved', 'rejected', 'revoked']).default('pending') }), req.query);
+  const q = parse(pageQuery.extend({ status: z.enum(['pending', 'approved', 'rejected', 'revoked']).default('pending') }), req.query);
   const pending = q.status === 'pending';
-  const rows = await prisma.tbl_user_verification.findMany({
-    where: { status: q.status, ...(q.cursor ? { verification_id: pending ? { gt: BigInt(q.cursor) } : { lt: BigInt(q.cursor) } } : {}) },
+  const { rows, meta } = await paginate(prisma.tbl_user_verification, {
+    where: { status: q.status },
     include: { user: { include: { profile: true } }, reviewer: true },
     // Oldest first while waiting, so nobody is left behind; newest first for history.
     orderBy: { verification_id: pending ? 'asc' : 'desc' },
-    take: q.limit + 1,
+    skip: q.skip,
+    limit: q.limit,
   });
-  const page = pageOf(rows, q.limit, (r) => r.verification_id);
   const waiting = await prisma.tbl_user_verification.count({ where: { status: 'pending' } });
-  ok(res, { ...page, items: page.items.map(caseSummary), waiting });
+  ok(res, { ...meta, items: rows.map(caseSummary), waiting });
 });
 
 verificationAdminRouter.get('/verification/cases/:id', canReview, async (req, res) => {
   const id = parse(idParam, req.params.id);
   const v = await prisma.tbl_user_verification.findUnique({
     where: { verification_id: id },
-    include: { user: { include: { profile: true, media: { where: { is_deleted: false, moderation_status: 'approved' }, orderBy: { display_order: 'asc' } } } }, reviewer: true },
+    include: { user: { include: { profile: true, media: { where: { is_deleted: false, moderation_status: { in: ['approved', 'pending_review'] } }, orderBy: { display_order: 'asc' } } } }, reviewer: true },
   });
   if (!v) throw notFound();
   const selfieUrl = v.selfie_key && v.status === 'pending' ? storage.createDownloadUrl(v.selfie_key, SELFIE_TTL) : null;
@@ -66,7 +66,7 @@ verificationAdminRouter.get('/verification/cases/:id', canReview, async (req, re
   ok(res, {
     ...caseSummary(v),
     selfieUrl,
-    photos: v.user.media.filter((m) => m.public_key).map((m) => ({ id: m.media_id.toString(), url: storage.createDownloadUrl(m.public_key, SELFIE_TTL) })),
+    photos: v.user.media.filter((m) => m.public_key).map((m) => ({ id: m.media_id.toString(), url: storage.createDownloadUrl(m.public_key, SELFIE_TTL), approved: m.moderation_status === 'approved' })),
     memberVerifiedAt: v.user.photo_verified_at,
     previousAttempts: await prisma.tbl_user_verification.count({ where: { user_id: v.user_id, verification_id: { lt: id }, status: { in: ['approved', 'rejected', 'revoked'] } } }),
   });

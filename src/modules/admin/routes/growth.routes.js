@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { idParam, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { conflict, notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { getSettings, invalidateSettings } from '../../../common/settings.js';
@@ -45,32 +45,52 @@ function codeView(r) {
   };
 }
 
+const liveCity = { is_deleted: false };
+
+/** Waitlist sizes for the given cities: while waiting everyone listed is waiting; once open, the list is the city's members. */
+async function withCounts(cities) {
+  const counts = await prisma.tbl_city_waitlist.groupBy({ by: ['city_id'], where: { city_id: { in: cities.map((c) => c.city_id) } }, _count: { _all: true } });
+  return cities.map((c) => {
+    const total = counts.find((m) => m.city_id === c.city_id)?._count._all ?? 0;
+    return cityView(c, c.status === 'open' ? { waiting: 0, members: total } : { waiting: total, members: 0 });
+  });
+}
+
+/** Settings, totals and the city names for pickers; the cities and codes tables page separately. */
 growthAdminRouter.get('/growth/overview', canManage, async (req, res) => {
-  const [s, cities, members, memberCodes, cohortCodes, redemptions] = await Promise.all([
+  const [s, cityOptions, openCities, waiting, memberCodes, redemptions, notified] = await Promise.all([
     getSettings(),
-    prisma.tbl_city_master.findMany({ where: { is_deleted: false }, orderBy: [{ status: 'asc' }, { name: 'asc' }] }),
-    prisma.tbl_city_waitlist.groupBy({ by: ['city_id'], _count: { _all: true } }),
+    prisma.tbl_city_master.findMany({ where: liveCity, select: { city_id: true, name: true, status: true }, orderBy: { name: 'asc' } }),
+    prisma.tbl_city_master.count({ where: { ...liveCity, status: 'open' } }),
+    prisma.tbl_city_waitlist.count({ where: { city: { ...liveCity, status: { not: 'open' } } } }),
     prisma.tbl_invite_code.aggregate({ where: { kind: 'member' }, _count: { _all: true }, _sum: { used_count: true } }),
-    prisma.tbl_invite_code.findMany({ where: { kind: 'cohort' }, include: { city: true }, orderBy: { code_id: 'desc' }, take: 200 }),
     prisma.tbl_invite_redemption.count(),
+    prisma.tbl_city_waitlist.count({ where: { notified_at: { not: null } } }),
   ]);
-  const notified = await prisma.tbl_city_waitlist.groupBy({ by: ['city_id'], where: { notified_at: { not: null } }, _count: { _all: true } });
   ok(res, {
     gatingEnabled: s['growth.city_gating_enabled'] === 1,
     memberInvitesEach: s['growth.member_invites'],
-    cities: cities.map((c) => {
-      const total = members.find((m) => m.city_id === c.city_id)?._count._all ?? 0;
-      // While waiting everyone in the list is waiting; once open, the list is the city's members.
-      return cityView(c, c.status === 'open' ? { waiting: 0, members: total } : { waiting: total, members: 0 });
-    }),
+    cityOptions: cityOptions.map((c) => ({ cityId: c.city_id.toString(), name: c.name, status: c.status })),
+    stats: { cities: cityOptions.length, openCities, waiting },
     invites: {
       memberCodes: memberCodes._count._all,
       memberRedemptions: memberCodes._sum.used_count ?? 0,
       totalRedemptions: redemptions,
-      notifiedOnOpen: notified.reduce((n, x) => n + x._count._all, 0),
+      notifiedOnOpen: notified,
     },
-    cohortCodes: cohortCodes.map(codeView),
   });
+});
+
+growthAdminRouter.get('/growth/cities', canManage, async (req, res) => {
+  const { skip, limit } = parse(pageQuery, req.query);
+  const { rows, meta } = await paginate(prisma.tbl_city_master, { where: liveCity, orderBy: [{ status: 'asc' }, { name: 'asc' }, { city_id: 'asc' }], skip, limit });
+  ok(res, { ...meta, items: await withCounts(rows) });
+});
+
+growthAdminRouter.get('/growth/codes', canManage, async (req, res) => {
+  const { skip, limit } = parse(pageQuery, req.query);
+  const { rows, meta } = await paginate(prisma.tbl_invite_code, { where: { kind: 'cohort' }, include: { city: true }, orderBy: { code_id: 'desc' }, skip, limit });
+  ok(res, { ...meta, items: rows.map(codeView) });
 });
 
 growthAdminRouter.put('/growth/gating', canManage, async (req, res) => {

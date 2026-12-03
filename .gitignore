@@ -4,3 +4,6 @@ node_modules/
 .storage/
 .storage-test/
 coverage/
+# Firebase service-account keys (secret)
+firebase-key.json
+*firebase-adminsdk*.json

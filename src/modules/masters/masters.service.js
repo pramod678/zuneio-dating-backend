@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { CaseType } from '@prisma/client';
 import { prisma } from '../../common/prisma.js';
-import { parse } from '../../common/validate.js';
+import { pageQuery, paginate, parse } from '../../common/validate.js';
 import { AppError, badRequest, conflict, notFound } from '../../common/errors.js';
 import { storage } from '../../providers/index.js';
 import { LOOKUP_TYPES } from './masters.registry.js';
@@ -88,6 +88,7 @@ const MASTERS = [
       image('Optional. Shown on the chip instead of the icon. JPG, PNG or WebP up to 5 MB, at least 128 × 128 (1024 × 1024 or larger looks best); cropped to a square.'),
     ],
     unique: { name: 'name' },
+    search: ['name', 'category'],
     toValues: (r) => ({ name: r.name, category: r.category, icon: r.icon, image: masterImageUrl(r.image_key) }),
     toData: (v) => ({ name: v.name, category: v.category, icon: v.icon ?? null }),
     usage: () => groupCount(prisma.tbl_user_interest, 'interest_id'),
@@ -102,6 +103,7 @@ const MASTERS = [
     idKey: 'prompt_id',
     fields: [text('text', 'Prompt', { min: 5, max: 120, placeholder: 'e.g. My ideal weekend is…' }), text('category', 'Category', { min: 2, max: 40, suggest: true, placeholder: 'e.g. lifestyle' })],
     unique: { text: 'prompt_text' },
+    search: ['prompt_text', 'category'],
     toValues: (r) => ({ text: r.prompt_text, category: r.category }),
     toData: (v) => ({ prompt_text: v.text, category: v.category }),
     usage: () => groupCount(prisma.tbl_user_prompt_answer, 'prompt_id'),
@@ -127,6 +129,7 @@ const MASTERS = [
       image('Optional. Shown on the choice instead of the icon. JPG, PNG or WebP up to 5 MB, at least 128 × 128 (1024 × 1024 or larger looks best); cropped to a square.'),
     ],
     unique: { label: 'label', code: 'code' },
+    search: ['label', 'code'],
     toValues: (r) => ({ label: r.label, code: r.code, icon: r.icon, image: masterImageUrl(r.image_key) }),
     toData: (v, { create }) =>
       create
@@ -152,6 +155,7 @@ const MASTERS = [
       }),
     ],
     unique: { template: 'template' },
+    search: ['template'],
     validate: checkTemplate,
     toValues: (r) => ({ template: r.template }),
     toData: (v) => ({ template: v.template }),
@@ -171,6 +175,7 @@ const MASTERS = [
       text('body', 'Article', { min: 20, max: 5000, multiline: true, placeholder: 'Write the answer in short paragraphs.' }),
     ],
     unique: { title: 'title' },
+    search: ['title', 'category', 'body'],
     toValues: (r) => ({ title: r.title, category: r.category, body: r.body }),
     toData: (v) => ({ title: v.title, category: v.category, body: v.body }),
     usage: async () => new Map(),
@@ -192,6 +197,7 @@ const MASTERS = [
       icon('Shown next to the reason in the app’s report sheet.'),
     ],
     unique: { code: 'reason_code', label: 'label' },
+    search: ['label', 'reason_code'],
     // Only the code has a unique index; a deleted reason with the same label stays deleted.
     indexed: ['reason_code'],
     toValues: (r) => ({ label: r.label, code: r.reason_code, caseType: r.case_type, priority: r.priority, icon: r.icon }),
@@ -276,28 +282,68 @@ export async function listMasters() {
   );
 }
 
+const ORDER = (m) => [{ display_order: 'asc' }, { [m.idKey]: 'asc' }];
+
 async function rowsOf(m) {
-  return delegate(m).findMany({ where: baseWhere(m), orderBy: [{ display_order: 'asc' }, { [m.idKey]: 'asc' }] });
+  return delegate(m).findMany({ where: baseWhere(m), orderBy: ORDER(m) });
 }
 
-export async function listItems(key) {
+const listQuery = pageQuery.extend({ q: z.string().trim().max(100).optional(), status: z.enum(['all', 'active', 'hidden']).default('all') });
+
+/**
+ * One skip/limit window of a master's values, searched and filtered in the database. `order` is the
+ * value's position in the full list (display order), so the console can number and move it.
+ */
+export async function listItems(key, query = {}) {
   const m = masterOf(key);
-  const [rows, usage] = await Promise.all([rowsOf(m), m.usage()]);
-  const suggestions = Object.fromEntries(
-    m.fields.filter((f) => f.suggest).map((f) => [f.key, [...new Set(rows.map((r) => m.toValues(r)[f.key]))].sort((a, b) => a.localeCompare(b))]),
-  );
+  const { skip, limit, q, status } = parse(listQuery, query);
+  const where = {
+    ...baseWhere(m),
+    ...(status === 'active' && { NOT: { is_activated: false } }),
+    ...(status === 'hidden' && { is_activated: false }),
+    ...(q && { OR: m.search.map((col) => ({ [col]: { contains: q, mode: 'insensitive' } })) }),
+  };
+  const suggest = m.fields.filter((f) => f.suggest);
+  const [{ rows, meta }, usage, all, hidden, orderIds, ...suggested] = await Promise.all([
+    paginate(delegate(m), { where, orderBy: ORDER(m), skip, limit }),
+    m.usage(),
+    delegate(m).count({ where: baseWhere(m) }),
+    delegate(m).count({ where: { ...baseWhere(m), is_activated: false } }),
+    // Ids only, to give each value its place in the whole list.
+    delegate(m).findMany({ where: baseWhere(m), orderBy: ORDER(m), select: { [m.idKey]: true } }),
+    // Suggest fields are stored in a column of the same name (category).
+    ...suggest.map((f) => delegate(m).findMany({ where: baseWhere(m), distinct: [f.key], select: { [f.key]: true }, orderBy: { [f.key]: 'asc' } })),
+  ]);
+  const position = new Map(orderIds.map((r, i) => [String(r[m.idKey]), i]));
   return {
+    ...meta,
     master: describe(m),
-    suggestions,
-    items: rows.map((r, i) => ({
+    counts: { all, active: all - hidden, hidden },
+    suggestions: Object.fromEntries(suggest.map((f, i) => [f.key, suggested[i].map((r) => r[f.key]).filter(Boolean)])),
+    items: rows.map((r) => ({
       id: String(r[m.idKey]),
       values: m.toValues(r),
       active: isActive(r),
-      order: i,
+      order: position.get(String(r[m.idKey])) ?? 0,
       usage: m.usageLabel ? (usage.get(String(r[m.idKey])) ?? 0) : null,
       updatedAt: r.updated_date ?? r.created_date ?? null,
     })),
   };
+}
+
+/** Moves one value up (-1) or down (+1) in the display order, renumbering the list in the database. */
+export async function moveItem(key, rawId, body) {
+  const m = masterOf(key);
+  const { delta } = parse(z.object({ delta: z.union([z.literal(-1), z.literal(1)]) }).strict(), body);
+  const id = String(parseId(m, rawId));
+  const ids = (await rowsOf(m)).map((r) => String(r[m.idKey]));
+  const from = ids.indexOf(id);
+  if (from === -1) throw notFound('MASTER_ITEM_NOT_FOUND', 'Not found');
+  const to = from + delta;
+  if (to < 0 || to >= ids.length) return { id, order: from };
+  [ids[from], ids[to]] = [ids[to], ids[from]];
+  await prisma.$transaction(ids.map((x, i) => delegate(m).update({ where: { [m.idKey]: parseId(m, x) }, data: { display_order: i } })));
+  return { id, order: to };
 }
 
 async function findItem(m, rawId) {

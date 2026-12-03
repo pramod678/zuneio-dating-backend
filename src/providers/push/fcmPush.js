@@ -1,20 +1,18 @@
-import { readFileSync } from 'node:fs';
 import jwt from 'jsonwebtoken';
-import { env } from '../../config/env.js';
+import { firebaseServiceAccount } from '../../config/env.js';
 import { logger } from '../../common/logger.js';
 
 /**
  * Firebase Cloud Messaging HTTP v1 adapter (Android directly, iOS through APNs). Authenticates
- * with a service-account key (FCM_SERVICE_ACCOUNT_FILE); the OAuth token is cached until shortly
+ * with a service-account key (FIREBASE_SERVICE_ACCOUNT); the OAuth token is cached until shortly
  * before it expires. Returns tokens FCM reports as unregistered so the caller can delete them.
  */
 const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
-let account;
 let cached = { token: null, expiresAt: 0 };
 
 function serviceAccount() {
-  account ??= JSON.parse(readFileSync(env.FCM_SERVICE_ACCOUNT_FILE, 'utf8'));
-  return account;
+  if (!firebaseServiceAccount) throw new Error('FIREBASE_SERVICE_ACCOUNT is not set');
+  return firebaseServiceAccount;
 }
 
 async function accessToken() {

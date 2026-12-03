@@ -5,7 +5,7 @@ import { prisma } from '../../common/prisma.js';
 import { getSettings } from '../../common/settings.js';
 import { ok } from '../../common/response.js';
 import { parse } from '../../common/validate.js';
-import { badRequest, forbidden } from '../../common/errors.js';
+import { badRequest, forbidden, unauthorized } from '../../common/errors.js';
 import { audit } from '../../common/audit.js';
 import { notSuspended, restrictionOf } from '../../middleware/auth.js';
 import { completenessOf, recomputeEligibility } from './profile.helpers.js';
@@ -70,6 +70,8 @@ export async function meView(userId) {
     },
   });
   const p = u.profile;
+  // A sign-up that stopped part-way left no profile: signing in again asks for the date of birth and repairs it.
+  if (!p) throw unauthorized('AUTH_SIGNUP_INCOMPLETE', 'Your sign-up didn’t finish. Please sign in again to complete it.');
   return {
     userId: u.user_id.toString(),
     phone: maskPhone(u.phone_e164),
@@ -248,7 +250,14 @@ meRouter.put('/location', async (req, res) => {
 /** Finish onboarding: the member becomes active; discovery still waits for photo approval. */
 meRouter.post('/onboarding/complete', async (req, res) => {
   const c = await completenessOf(req.user.user_id);
-  if (c.blocking.length) throw badRequest('PROFILE_INCOMPLETE', 'A few things are still needed', c.blocking);
+  const blocking = [...c.blocking];
+  // verification.onboarding_mode 2: new members send a selfie (in review is enough) before finishing.
+  // Only onboarding checks this; existing members' discovery is not affected when the setting changes.
+  if (req.user.account_status === 'onboarding' && (await getSettings())['verification.onboarding_mode'] === 2 && !c.user.photo_verified_at) {
+    const sent = await prisma.tbl_user_verification.count({ where: { user_id: req.user.user_id, status: { in: ['pending', 'approved'] } } });
+    if (!sent) blocking.push({ key: 'verification', label: 'Take a verification selfie' });
+  }
+  if (blocking.length) throw badRequest('PROFILE_INCOMPLETE', 'A few things are still needed', blocking);
   if (req.user.account_status === 'onboarding') {
     await prisma.tbl_user_master.update({ where: { user_id: req.user.user_id }, data: { account_status: 'active' } });
     await prisma.tbl_user_profile.update({ where: { user_id: req.user.user_id }, data: { onboarding_step: 'complete' } });

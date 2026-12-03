@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { cursorQuery, idParam, pageOf, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { conflict, notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
@@ -56,15 +56,15 @@ dataRightsRouter.get('/data-rights/summary', canManage, async (req, res) => {
 });
 
 dataRightsRouter.get('/data-rights/deletions', canManage, async (req, res) => {
-  const q = parse(cursorQuery.extend({ status: z.enum(['pending', 'cancelled', 'completed']).default('pending') }), req.query);
-  const rows = await prisma.tbl_user_deletion_request.findMany({
-    where: { status: q.status, ...(q.cursor ? { request_id: { lt: BigInt(q.cursor) } } : {}) },
+  const q = parse(pageQuery.extend({ status: z.enum(['pending', 'cancelled', 'completed']).default('pending') }), req.query);
+  const { rows, meta } = await paginate(prisma.tbl_user_deletion_request, {
+    where: { status: q.status },
     include: { user: { include: { profile: { select: { display_name: true } } } } },
-    orderBy: q.status === 'pending' ? [{ due_at: 'asc' }] : [{ request_id: 'desc' }],
-    take: q.status === 'pending' ? 200 : q.limit + 1,
+    orderBy: q.status === 'pending' ? [{ due_at: 'asc' }, { request_id: 'asc' }] : [{ request_id: 'desc' }],
+    skip: q.skip,
+    limit: q.limit,
   });
-  const page = q.status === 'pending' ? { items: rows, nextCursor: null } : pageOf(rows, q.limit, (r) => r.request_id);
-  ok(res, { nextCursor: page.nextCursor, items: page.items.map(deletionSummary) });
+  ok(res, { ...meta, items: rows.map(deletionSummary) });
 });
 
 dataRightsRouter.post('/data-rights/deletions/:id/hold', canManage, async (req, res) => {
@@ -92,16 +92,11 @@ dataRightsRouter.delete('/data-rights/deletions/:id/hold', canManage, async (req
 
 /** Export metadata only: staff never see or download a member's export file. */
 dataRightsRouter.get('/data-rights/exports', canManage, async (req, res) => {
-  const { cursor, limit } = parse(cursorQuery, req.query);
-  const rows = await prisma.tbl_data_export.findMany({
-    where: cursor ? { export_id: { lt: BigInt(cursor) } } : {},
-    orderBy: { export_id: 'desc' },
-    take: limit + 1,
-  });
-  const page = pageOf(rows, limit, (e) => e.export_id);
+  const { skip, limit } = parse(pageQuery, req.query);
+  const { rows, meta } = await paginate(prisma.tbl_data_export, { where: {}, orderBy: { export_id: 'desc' }, skip, limit });
   ok(res, {
-    nextCursor: page.nextCursor,
-    items: page.items.map((e) => ({
+    ...meta,
+    items: rows.map((e) => ({
       exportId: e.export_id.toString(),
       userId: e.user_id.toString(),
       status: e.status,

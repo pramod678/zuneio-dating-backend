@@ -61,6 +61,8 @@ export const SETTING_DEFAULTS = {
   'verification.challenge_minutes': 10,
   // On-phone face check before a selfie is sent (Apple Vision / Google ML Kit). Staff still decide.
   'verification.face_check_enabled': 1,
+  // Selfie step in onboarding: 0 = not shown, 1 = shown and skippable, 2 = required before finishing.
+  'verification.onboarding_mode': 1,
   // The face's width as a percentage of the photo's shorter side, and how far the head may turn left or right.
   'verification.min_face_percent': 20,
   'verification.max_face_turn_degrees': 25,
@@ -148,6 +150,7 @@ export const SETTING_RANGES = {
   'growth.invite_code_max': [4, 100],
   'verification.max_bytes': [100_000, 100_000_000],
   'verification.face_check_enabled': [0, 1],
+  'verification.onboarding_mode': [0, 2],
   'verification.min_face_percent': [5, 90],
   'verification.max_face_turn_degrees': [5, 90],
 };

@@ -134,8 +134,10 @@ export async function socialSignIn({ provider, credential, device, ip }) {
 
 /** Signs in the member who owns a just-verified identifier, or hands back a registration token for a new one. */
 async function signInVerified({ channel, identifier, device, ip, method }) {
-  const user = await prisma.tbl_user_master.findUnique({ where: { [identifierField(channel)]: identifier } });
-  if (user && !user.is_deleted && user.account_status !== 'deleted') {
+  const user = await prisma.tbl_user_master.findUnique({ where: { [identifierField(channel)]: identifier }, include: { profile: { select: { user_id: true } } } });
+  // An account whose sign-up stopped before its profile was saved goes through registration again
+  // (date of birth + consent); register() then completes that account instead of creating a new one.
+  if (user && !user.is_deleted && user.account_status !== 'deleted' && user.profile) {
     const tokens = await issueSession(user.user_id, device, ip);
     await audit({ actorType: 'user', actorId: user.user_id, action: 'auth.sign_in', metadata: { channel, method } });
     return { registrationRequired: false, ...tokens };
@@ -199,10 +201,37 @@ export async function register({ registrationToken, dateOfBirth, ageConfirmed, t
     });
   }
 
-  const existing = await prisma.tbl_user_master.findUnique({ where: { [identifierField(channel)]: identifier } });
-  if (existing) throw conflict('AUTH_ALREADY_REGISTERED', 'This account already exists. Please sign in.');
+  const existing = await prisma.tbl_user_master.findUnique({
+    where: { [identifierField(channel)]: identifier },
+    include: { profile: { select: { user_id: true } }, preference: { select: { user_id: true } } },
+  });
+  if (existing && (existing.profile || existing.is_deleted || existing.account_status === 'deleted')) {
+    throw conflict('AUTH_ALREADY_REGISTERED', 'This account already exists. Please sign in.');
+  }
 
   const evidence = { ip, userAgent: userAgent?.slice(0, 300) ?? null, channel };
+  const consents = [
+    { purpose: 'age_18_plus', notice_version: env.TERMS_VERSION, granted: true, evidence },
+    { purpose: 'terms', notice_version: env.TERMS_VERSION, granted: true, evidence },
+    { purpose: 'privacy', notice_version: env.PRIVACY_VERSION, granted: true, evidence },
+  ];
+
+  // Repair: an earlier sign-up created the account but not its profile (it stopped part-way). Finish that
+  // account with the date of birth just given, so the member keeps their ID and nothing is duplicated.
+  if (existing) {
+    await prisma.$transaction(async (tx) => {
+      await tx.tbl_user_profile.create({ data: { user_id: existing.user_id, date_of_birth: dob, onboarding_step: 'registered' } });
+      if (!existing.preference) await tx.tbl_user_preference.create({ data: { user_id: existing.user_id } });
+      await tx.tbl_consent_record.createMany({ data: consents.map((c) => ({ ...c, user_id: existing.user_id })) });
+      await tx.tbl_user_master.update({
+        where: { user_id: existing.user_id },
+        data: { account_status: 'onboarding', age_assurance_status: 'self_declared', age_confirmed_at: new Date() },
+      });
+      await audit({ actorType: 'user', actorId: existing.user_id, action: 'user.registration_completed', metadata: { channel, repaired: true } }, tx);
+    });
+    return issueSession(existing.user_id, device, ip);
+  }
+
   const user = await prisma.$transaction(async (tx) => {
     const created = await tx.tbl_user_master.create({
       data: {
@@ -212,13 +241,7 @@ export async function register({ registrationToken, dateOfBirth, ageConfirmed, t
         age_confirmed_at: new Date(),
         profile: { create: { date_of_birth: dob, onboarding_step: 'registered' } },
         preference: { create: {} },
-        consents: {
-          create: [
-            { purpose: 'age_18_plus', notice_version: env.TERMS_VERSION, granted: true, evidence },
-            { purpose: 'terms', notice_version: env.TERMS_VERSION, granted: true, evidence },
-            { purpose: 'privacy', notice_version: env.PRIVACY_VERSION, granted: true, evidence },
-          ],
-        },
+        consents: { create: consents },
       },
     });
     await audit({ actorType: 'user', actorId: created.user_id, action: 'user.registered', metadata: { channel } }, tx);

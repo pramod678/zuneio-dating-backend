@@ -14,6 +14,11 @@ import { dataRightsRouter } from './routes/dataRights.routes.js';
 import { growthAdminRouter } from './routes/growth.routes.js';
 import { verificationAdminRouter } from './routes/verification.routes.js';
 import { billingAdminRouter } from './routes/billing.routes.js';
+import { dataRouter } from './routes/data.routes.js';
+import { memberActionsRouter } from './routes/memberActions.routes.js';
+import { contentRouter } from './routes/content.routes.js';
+import { notificationsAdminRouter } from './routes/notifications.routes.js';
+import { rolesRouter } from './routes/roles.routes.js';
 
 /**
  * Admin console API. Every feature router below sits behind the IP allow-list, the CSRF
@@ -25,6 +30,6 @@ adminRouter.use(adminIpGuard, adminCsrfGuard);
 adminRouter.use('/auth', adminAuthRouter);
 adminRouter.use(adminSession, requireMfa, requireCurrentPassword);
 
-for (const router of [dashboardRouter, membersRouter, moderationRouter, appealsRouter, staffRouter, auditRouter, configRouter, mastersRouter, supportAdminRouter, dataRightsRouter, growthAdminRouter, verificationAdminRouter, billingAdminRouter]) {
+for (const router of [dashboardRouter, membersRouter, moderationRouter, appealsRouter, staffRouter, auditRouter, configRouter, mastersRouter, supportAdminRouter, dataRightsRouter, growthAdminRouter, verificationAdminRouter, billingAdminRouter, dataRouter, memberActionsRouter, contentRouter, notificationsAdminRouter, rolesRouter]) {
   adminRouter.use(router);
 }

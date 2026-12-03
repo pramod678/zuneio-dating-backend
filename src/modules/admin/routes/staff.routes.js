@@ -2,12 +2,12 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { idParam, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { badRequest, conflict, forbidden, notFound } from '../../../common/errors.js';
 import { randomToken } from '../../../common/crypto.js';
 import { audit } from '../../../common/audit.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
-import { PERMISSIONS } from '../permissions.js';
+import { isPrivilegedRole, PERMISSIONS } from '../permissions.js';
 import { hashPassword } from '../password.js';
 
 /**
@@ -18,8 +18,8 @@ import { hashPassword } from '../password.js';
 export const staffRouter = Router();
 const guard = requirePermission('admin.manage');
 
-/** Roles that can only be reached through an approved role change. */
-const PRIVILEGED = new Set(['super_admin', 'administrator']);
+/** Privileged roles (super_admin, administrator, or any role holding a sensitive permission) are reached only through an approved role change. */
+const privileged = (role) => isPrivilegedRole(role.role_key, role.permissions.map((p) => p.permission_key));
 const reasonBody = z.object({ reason: z.string().trim().min(5).max(500) });
 
 const activeSessions = () => ({ where: { revoked_at: null, expires_at: { gt: new Date() } } });
@@ -65,8 +65,16 @@ const revokeSessions = (adminId) =>
   prisma.tbl_admin_session.updateMany({ where: { admin_id: adminId, revoked_at: null }, data: { revoked_at: new Date() } });
 
 staffRouter.get('/staff', guard, async (req, res) => {
-  const rows = await prisma.tbl_admin_user.findMany({ where: { is_deleted: false }, include: staffInclude(), orderBy: { admin_id: 'asc' } });
-  ok(res, { items: rows.map((a) => staffView(a, req.admin.admin_id)) });
+  // adminId narrows to one person (the staff detail page).
+  const { skip, limit, adminId } = parse(pageQuery.extend({ adminId: idParam.optional() }), req.query);
+  const { rows, meta } = await paginate(prisma.tbl_admin_user, {
+    where: { is_deleted: false, ...(adminId && { admin_id: adminId }) },
+    include: staffInclude(),
+    orderBy: { admin_id: 'asc' },
+    skip,
+    limit,
+  });
+  ok(res, { ...meta, items: rows.map((a) => staffView(a, req.admin.admin_id)) });
 });
 
 staffRouter.get('/staff/roles', guard, async (req, res) => {
@@ -75,7 +83,8 @@ staffRouter.get('/staff/roles', guard, async (req, res) => {
     items: roles.map((r) => ({
       key: r.role_key,
       name: r.name,
-      privileged: PRIVILEGED.has(r.role_key),
+      description: r.description,
+      privileged: privileged(r),
       permissions: r.permissions.map((p) => ({ key: p.permission_key, description: PERMISSIONS[p.permission_key] ?? p.permission_key })),
     })),
   });
@@ -86,11 +95,11 @@ staffRouter.post('/staff', guard, async (req, res) => {
     z.object({ email: z.string().trim().toLowerCase().email().max(254), fullName: z.string().trim().min(2).max(120), roleKey: z.string().max(64) }),
     req.body,
   );
-  if (PRIVILEGED.has(b.roleKey)) {
+  const role = await prisma.tbl_admin_role.findFirst({ where: { role_key: b.roleKey, is_activated: true }, include: { permissions: true } });
+  if (!role) throw badRequest('VALIDATION_FAILED', 'Choose a role');
+  if (privileged(role)) {
     throw badRequest('STAFF_ROLE_NEEDS_APPROVAL', 'Create the account with a standard role, then request a role change for a second administrator to approve');
   }
-  const role = await prisma.tbl_admin_role.findFirst({ where: { role_key: b.roleKey, is_activated: true } });
-  if (!role) throw badRequest('VALIDATION_FAILED', 'Choose a role');
   if (await prisma.tbl_admin_user.findUnique({ where: { email: b.email } })) throw conflict('STAFF_EMAIL_EXISTS', 'A staff account with this email already exists');
 
   const password = temporaryPassword();
@@ -269,9 +278,12 @@ staffRouter.post('/staff/:id/role-change', guard, async (req, res) => {
 });
 
 staffRouter.get('/staff/role-changes', guard, async (req, res) => {
-  const { status } = parse(z.object({ status: z.enum(['pending_approval', 'approved', 'rejected']).default('pending_approval') }), req.query);
-  const rows = await prisma.tbl_admin_role_change_request.findMany({ where: { status }, orderBy: { request_id: status === 'pending_approval' ? 'asc' : 'desc' }, take: 100 });
-  ok(res, { items: await roleChangeViews(rows, req.admin.admin_id) });
+  const { status, skip, limit, adminId } = parse(
+    pageQuery.extend({ status: z.enum(['pending_approval', 'approved', 'rejected']).default('pending_approval'), adminId: idParam.optional() }),
+    req.query,
+  );
+  const { rows, meta } = await paginate(prisma.tbl_admin_role_change_request, { where: { status, ...(adminId && { admin_id: adminId }) }, orderBy: { request_id: status === 'pending_approval' ? 'asc' : 'desc' }, skip, limit });
+  ok(res, { ...meta, items: await roleChangeViews(rows, req.admin.admin_id) });
 });
 
 /** Approval needs someone other than the requester and the person concerned; anyone may reject, including the requester (withdraw). */

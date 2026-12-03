@@ -992,17 +992,52 @@ model tbl_moderation_appeal {
 model tbl_notification {
   notification_id BigInt    @id @default(autoincrement())
   user_id         BigInt
-  category        String // match | like | safety | account
+  category        String // match | like | safety | account | announcement | promotion
   title           String
   body            String
   deep_link       String?
   read_at         DateTime?
   delivery_state  String    @default("queued")
+  /// Set when the notice came from an admin campaign (Notifications page).
+  campaign_id     BigInt?
   created_date    DateTime  @default(now())
 
-  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  user     tbl_user_master            @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  campaign tbl_notification_campaign? @relation(fields: [campaign_id], references: [campaign_id], onDelete: SetNull)
 
   @@index([user_id, created_date])
+  @@index([campaign_id, delivery_state])
+}
+
+/// A notice sent by staff to a filtered audience. `announcement` is service news for every
+/// eligible member; `promotion` goes only to members whose latest marketing consent is granted.
+model tbl_notification_campaign {
+  campaign_id     BigInt    @id @default(autoincrement())
+  kind            String // announcement | promotion
+  title           String
+  body            String
+  deep_link       String?
+  /// Also send a push; when false the notice only appears in the app's notification list.
+  send_push       Boolean   @default(true)
+  /// Audience filters as the console sent them: { all?, userIds?, joinedWithinDays?, inactiveDays?, activeWithinDays?, genders?, cityId?, subscribers?, verified? }.
+  audience        Json
+  /// scheduled | queued | sending | sent | cancelled | failed
+  status          String    @default("queued")
+  scheduled_at    DateTime?
+  started_at      DateTime?
+  completed_at    DateTime?
+  /// Members reached so far; the job resumes after the last user_id if it is retried.
+  recipient_count Int       @default(0)
+  last_user_id    BigInt?
+  error           String?
+  created_by      BigInt
+  cancelled_by    BigInt?
+  created_date    DateTime  @default(now())
+  updated_date    DateTime? @updatedAt
+
+  notifications tbl_notification[]
+
+  @@index([status, scheduled_at])
 }
 
 /// Notification categories and quiet hours (FR-NOTIF-02). Safety and account notices are
@@ -1065,6 +1100,9 @@ model tbl_admin_role {
   created_date DateTime? @default(now())
   updated_date DateTime? @updatedAt
   is_activated Boolean?  @default(true)
+  /// Staff who last changed this role in the console; null while it matches the seed defaults,
+  /// which the seed then keeps in step with code.
+  updated_by   BigInt?
 
   permissions tbl_admin_role_permission[]
   admins      tbl_admin_user[]

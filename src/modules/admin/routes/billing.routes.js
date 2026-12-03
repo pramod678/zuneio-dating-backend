@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../../common/prisma.js';
 import { ok } from '../../../common/response.js';
-import { cursorQuery, idParam, pageOf, parse } from '../../../common/validate.js';
+import { idParam, pageQuery, paginate, parse } from '../../../common/validate.js';
 import { badRequest, conflict, notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { getSettings } from '../../../common/settings.js';
@@ -187,20 +187,19 @@ billingAdminRouter.get('/finance/summary', canView, async (req, res) => {
 });
 
 billingAdminRouter.get('/finance/transactions', canView, async (req, res) => {
-  const q = parse(cursorQuery.extend({ q: z.string().trim().max(200).optional(), userId: idParam.optional(), status: z.enum(['completed', 'refunded', 'revoked']).optional() }), req.query);
-  const rows = await prisma.tbl_payment_transaction.findMany({
+  const q = parse(pageQuery.extend({ q: z.string().trim().max(200).optional(), userId: idParam.optional(), status: z.enum(['completed', 'refunded', 'revoked']).optional() }), req.query);
+  const { rows, meta } = await paginate(prisma.tbl_payment_transaction, {
     where: {
       ...(q.userId ? { user_id: q.userId } : {}),
       ...(q.status ? { status: q.status } : {}),
       ...(q.q ? { store_transaction_id: { contains: q.q } } : {}),
-      ...(q.cursor ? { transaction_id: { lt: BigInt(q.cursor) } } : {}),
     },
     include: { product: { include: { plan: true } } },
     orderBy: { transaction_id: 'desc' },
-    take: q.limit + 1,
+    skip: q.skip,
+    limit: q.limit,
   });
-  const page = pageOf(rows, q.limit, (r) => r.transaction_id);
-  ok(res, { ...page, items: page.items.map(txView) });
+  ok(res, { ...meta, items: rows.map(txView) });
 });
 
 /** A member's billing: entitlements now, subscription history, credits and transactions. */
@@ -229,14 +228,16 @@ billingAdminRouter.post('/finance/reconcile', canView, async (req, res) => {
 });
 
 billingAdminRouter.get('/refunds', canView, async (req, res) => {
-  const q = parse(z.object({ status: z.enum(['pending', 'approved', 'rejected', 'failed']).default('pending') }), req.query);
-  const rows = await prisma.tbl_refund_request.findMany({
+  const q = parse(pageQuery.extend({ status: z.enum(['pending', 'approved', 'rejected', 'failed']).default('pending') }), req.query);
+  const { rows, meta } = await paginate(prisma.tbl_refund_request, {
     where: { status: q.status },
     include: { transaction: { include: { product: { include: { plan: true } } } }, requester: true, decider: true },
     orderBy: { refund_id: q.status === 'pending' ? 'asc' : 'desc' },
-    take: 100,
+    skip: q.skip,
+    limit: q.limit,
   });
   ok(res, {
+    ...meta,
     items: rows.map((r) => ({
       refundId: r.refund_id.toString(),
       status: r.status,

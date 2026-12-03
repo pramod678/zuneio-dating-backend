@@ -71,6 +71,8 @@ export async function notify(userId, { category, title, body, deepLink, replaceU
 
 /** Why a push is held back, or null to send it. The in-app notice is kept either way. */
 async function suppressionReason(n, pref, s) {
+  // Promotions never wake anyone: held during quiet hours (still in the app's list).
+  if (n.category === 'promotion' && inQuietHours(pref)) return 'quiet_hours';
   const setting = CATEGORY_SETTING[n.category];
   if (!setting) return null;
   if (!pref[setting]) return 'muted';
