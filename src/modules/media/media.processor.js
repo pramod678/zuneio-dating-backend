@@ -4,6 +4,7 @@ import { prisma } from '../../common/prisma.js';
 import { logger } from '../../common/logger.js';
 import { moderationProvider, storage } from '../../providers/index.js';
 import { recomputeEligibility } from '../profiles/profile.helpers.js';
+import { getSettings } from '../../common/settings.js';
 import { notify } from '../notifications/notifications.service.js';
 
 const ACCEPTED_FORMATS = new Set(['jpeg', 'png', 'webp', 'heif']);
@@ -19,10 +20,10 @@ export async function processMedia(mediaId) {
   const media = await prisma.tbl_profile_media.findUnique({ where: { media_id: mediaId } });
   if (!media || media.is_deleted || media.moderation_status !== 'processing') return;
 
-  const reject = async (reason) => {
+  const reject = async (reason, autoCheckResult = reason) => {
     await prisma.tbl_profile_media.update({
       where: { media_id: mediaId },
-      data: { moderation_status: 'rejected', rejection_reason: reason, auto_check_result: reason },
+      data: { moderation_status: 'rejected', rejection_reason: reason, auto_check_result: autoCheckResult },
     });
     await storage.remove(media.quarantine_key);
     await notify(media.user_id, {
@@ -56,8 +57,16 @@ export async function processMedia(mediaId) {
     .jpeg({ quality: 90, mozjpeg: true })
     .toBuffer({ resolveWithObject: true });
 
-  const check = await moderationProvider.checkImage(output);
-  if (check.decision === 'reject') return reject('content_policy');
+  // The content check never approves on its own failure: an error means "a person decides".
+  let check;
+  try {
+    check = await moderationProvider.checkImage(output);
+  } catch (err) {
+    logger.warn({ err: err.message, mediaId: String(mediaId) }, 'photo content check failed; sending to staff review');
+    check = { decision: 'review', labels: { error: String(err.message ?? err).slice(0, 200) } };
+  }
+  if (check.decision === 'reject') return reject('content_policy', autoCheck(check, 'rejected'));
+  const decision = await autoDecision(check);
 
   const publicKey = `media/${media.user_id}/${crypto.randomUUID()}.jpg`;
   await storage.write(publicKey, output);
@@ -71,13 +80,28 @@ export async function processMedia(mediaId) {
       height: info.height,
       size_bytes: output.length,
       mime_type: 'image/jpeg',
-      moderation_status: check.decision === 'approve' ? 'approved' : 'pending_review',
-      auto_check_result: check.decision,
+      moderation_status: decision,
+      auto_check_result: autoCheck(check, decision),
     },
   });
-  logger.info({ mediaId: String(mediaId), decision: check.decision }, 'media processed');
+  logger.info({ mediaId: String(mediaId), check: check.decision, decision }, 'media processed');
   await recomputeEligibility(media.user_id);
 }
+
+/**
+ * approved or pending_review, from the content check and the runtime setting media.auto_approve_mode
+ * (0 off, 1 after a clean content check, 2 after the file checks alone).
+ */
+async function autoDecision(check) {
+  const mode = Number((await getSettings())['media.auto_approve_mode'] ?? 1);
+  if (mode === 2) return 'approved';
+  if (mode === 1 && check.decision === 'approve') return 'approved';
+  return 'pending_review';
+}
+
+/** What the automatic check found, kept with the photo for staff (JSON text). */
+const autoCheck = (check, outcome) =>
+  JSON.stringify({ provider: moderationProvider.name ?? 'unknown', check: check.decision, outcome, labels: check.labels ?? {}, at: new Date().toISOString() }).slice(0, 2000);
 
 /** Photos still "processing" this long after their last change are retried by the sweep. */
 const STUCK_AFTER_MS = 2 * 60 * 1000;

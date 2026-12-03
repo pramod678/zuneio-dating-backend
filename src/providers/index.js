@@ -31,6 +31,7 @@ import { fcmPush } from './push/fcmPush.js';
 import { logReporter } from './errors/logReporter.js';
 import { webhookReporter } from './errors/webhookReporter.js';
 import { manualModeration } from './moderation/manualModeration.js';
+import { visionModeration } from './moderation/visionModeration.js';
 import { manualVerification } from './verification/manualVerification.js';
 import { devBilling } from './billing/devBilling.js';
 import { razorpayBilling, razorpayOff } from './billing/razorpayBilling.js';
@@ -87,7 +88,11 @@ const STORAGE = {
 export const storage = STORAGE[env.STORAGE_PROVIDER]();
 export const pushProvider = { console: consolePush, fcm: fcmPush }[env.PUSH_PROVIDER] ?? notConfigured('PUSH_PROVIDER', env.PUSH_PROVIDER);
 export const moderationProvider =
-  env.MODERATION_PROVIDER === 'manual' ? manualModeration : notConfigured('MODERATION_PROVIDER', env.MODERATION_PROVIDER);
+  env.MODERATION_PROVIDER === 'manual'
+    ? manualModeration
+    : env.MODERATION_PROVIDER === 'vision'
+      ? visionModeration
+      : notConfigured('MODERATION_PROVIDER', env.MODERATION_PROVIDER);
 export const verificationProvider =
   env.VERIFICATION_PROVIDER === 'manual' ? manualVerification : notConfigured('VERIFICATION_PROVIDER', env.VERIFICATION_PROVIDER);
 // `stores` needs the Google Play and App Store adapters and their credentials (not built yet).

@@ -115,7 +115,10 @@ const schema = z.object({
   STORAGE_MAX_READ_BYTES: z.coerce.number().int().min(1_000_000).default(25_000_000),
   // Push: fcm when FIREBASE_SERVICE_ACCOUNT is set, otherwise console (logged only). Set to force one.
   PUSH_PROVIDER: z.enum(['console', 'fcm']).optional(),
-  MODERATION_PROVIDER: z.enum(['manual', 'rekognition']).default('manual'),
+  // Automated photo check before a photo goes live. manual = none (every photo waits for staff, unless the
+  // runtime setting media.auto_approve_mode is 2); vision = Google Cloud Vision SafeSearch with the
+  // FIREBASE_SERVICE_ACCOUNT key (enable the Cloud Vision API in that Google Cloud project).
+  MODERATION_PROVIDER: z.enum(['manual', 'vision', 'rekognition']).default('manual'),
   // manual = staff review queue. A vendor (liveness / face match) needs an adapter (D-03).
   VERIFICATION_PROVIDER: z.enum(['manual', 'vendor']).default('manual'),
   // Purchase validation (FR-MON-02). dev = signed test tokens, refused in production; stores = Google Play + App Store.
@@ -204,13 +207,16 @@ const parsed = schema
     if (e.PUSH_PROVIDER === 'fcm' && !firebaseKey) {
       ctx.addIssue({ code: 'custom', path: ['FIREBASE_SERVICE_ACCOUNT'], message: 'required when PUSH_PROVIDER=fcm' });
     }
-    if (firebaseKey && e.PUSH_PROVIDER !== 'console') {
+    if (e.MODERATION_PROVIDER === 'vision' && !firebaseKey) {
+      ctx.addIssue({ code: 'custom', path: ['FIREBASE_SERVICE_ACCOUNT'], message: 'required when MODERATION_PROVIDER=vision (the Google key that calls Cloud Vision)' });
+    }
+    if (firebaseKey && (e.PUSH_PROVIDER !== 'console' || e.MODERATION_PROVIDER === 'vision')) {
       try {
         firebaseServiceAccount = parseServiceAccount(firebaseKey);
       } catch (err) {
         const key = e.FIREBASE_SERVICE_ACCOUNT ? 'FIREBASE_SERVICE_ACCOUNT' : 'FCM_SERVICE_ACCOUNT_FILE';
         // Locally a missing or broken key only switches push off; production must not start without it.
-        if (e.NODE_ENV === 'production' || e.PUSH_PROVIDER === 'fcm') ctx.addIssue({ code: 'custom', path: [key], message: err.message });
+        if (e.NODE_ENV === 'production' || e.PUSH_PROVIDER === 'fcm' || e.MODERATION_PROVIDER === 'vision') ctx.addIssue({ code: 'custom', path: [key], message: err.message });
         else console.warn(`${key} ${err.message}: push notifications are only logged until it is fixed.`);
       }
     }
@@ -270,6 +276,7 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 env.PUSH_PROVIDER ??= firebaseServiceAccount ? 'fcm' : 'console';
+// The key may have been read for Cloud Vision alone; push stays as configured.
 /** The parsed Firebase key when push goes through FCM (see FIREBASE_SERVICE_ACCOUNT). */
 export { firebaseServiceAccount };
 export const isProd = env.NODE_ENV === 'production';

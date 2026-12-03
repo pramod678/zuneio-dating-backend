@@ -8,6 +8,7 @@ import { audit } from '../../../common/audit.js';
 import { redis } from '../../../common/redis.js';
 import { openText } from '../../../common/crypto.js';
 import { getSettings } from '../../../common/settings.js';
+import { env } from '../../../config/env.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
 import { restrictionOf } from '../../../middleware/auth.js';
 import { storage } from '../../../providers/index.js';
@@ -248,18 +249,45 @@ moderationRouter.get('/reports', requirePermission('moderation.view'), async (re
   });
 });
 
+const parseAutoCheck = (v) => {
+  if (!v) return null;
+  try {
+    const j = JSON.parse(v);
+    return typeof j === 'object' && j ? j : { check: v };
+  } catch {
+    return { check: v }; // older rows hold a bare decision word
+  }
+};
+
+const MEDIA_VIEWS = {
+  // Waiting for a person: oldest first.
+  pending: { where: { moderation_status: 'pending_review' }, orderBy: [{ created_date: 'asc' }, { media_id: 'asc' }] },
+  // Live after the automatic check, no person has looked yet: newest first.
+  auto_approved: { where: { moderation_status: 'approved', reviewed_by: null }, orderBy: [{ created_date: 'desc' }, { media_id: 'desc' }] },
+};
+
 moderationRouter.get('/moderation/media', requirePermission('moderation.media_review'), async (req, res) => {
-  const { skip, limit } = parse(pageQuery, req.query);
-  const { rows, meta } = await paginate(prisma.tbl_profile_media, {
-    where: { moderation_status: 'pending_review', is_deleted: false },
-    include: { user: { include: { profile: { select: { display_name: true, date_of_birth: true } } } } },
-    orderBy: [{ created_date: 'asc' }, { media_id: 'asc' }],
-    skip,
-    limit,
-  });
+  const { skip, limit, view } = parse(pageQuery.extend({ view: z.enum(Object.keys(MEDIA_VIEWS)).default('pending') }), req.query);
+  const v = MEDIA_VIEWS[view];
+  const [{ rows, meta }, pending, autoApproved, settings] = await Promise.all([
+    paginate(prisma.tbl_profile_media, {
+      where: { ...v.where, is_deleted: false },
+      include: { user: { include: { profile: { select: { display_name: true, date_of_birth: true } } } } },
+      orderBy: v.orderBy,
+      skip,
+      limit,
+    }),
+    prisma.tbl_profile_media.count({ where: { ...MEDIA_VIEWS.pending.where, is_deleted: false } }),
+    prisma.tbl_profile_media.count({ where: { ...MEDIA_VIEWS.auto_approved.where, is_deleted: false } }),
+    getSettings(),
+  ]);
   ok(res, {
     ...meta,
+    view,
+    counts: { pending, autoApproved },
+    autoApprove: { mode: Number(settings['media.auto_approve_mode'] ?? 1), contentCheck: env.MODERATION_PROVIDER },
     items: rows.map((m) => ({
+      autoCheck: parseAutoCheck(m.auto_check_result),
       mediaId: m.media_id.toString(),
       userId: m.user_id.toString(),
       displayName: m.user.profile?.display_name ?? null,

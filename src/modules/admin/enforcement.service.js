@@ -201,9 +201,14 @@ export async function revokeEnforcement({ admin, actionId, reason, req }) {
 }
 
 /** Photo review decision (FR-SAFE-03). */
+/**
+ * A staff decision on a photo waiting for review, or on one the automatic check approved and no
+ * person has looked at yet (approve = confirm it, reject = take it down).
+ */
 export async function reviewMedia({ admin, mediaId, approve, reasonCode, req }) {
   const media = await prisma.tbl_profile_media.findUnique({ where: { media_id: mediaId } });
-  if (!media || media.is_deleted || media.moderation_status !== 'pending_review') throw notFound();
+  const autoApproved = media?.moderation_status === 'approved' && !media.reviewed_by;
+  if (!media || media.is_deleted || (media.moderation_status !== 'pending_review' && !autoApproved)) throw notFound();
   await prisma.$transaction(async (tx) => {
     await tx.tbl_profile_media.update({
       where: { media_id: mediaId },
@@ -215,13 +220,23 @@ export async function reviewMedia({ admin, mediaId, approve, reasonCode, req }) 
       },
     });
     await audit(
-      { actorType: 'admin', actorId: admin.admin_id, action: approve ? 'media.approved' : 'media.rejected', objectType: 'media', objectId: mediaId, reason: reasonCode, metadata: { userId: media.user_id.toString() }, req },
+      {
+        actorType: 'admin',
+        actorId: admin.admin_id,
+        action: approve ? (autoApproved ? 'media.auto_approval_confirmed' : 'media.approved') : autoApproved ? 'media.taken_down' : 'media.rejected',
+        objectType: 'media',
+        objectId: mediaId,
+        reason: reasonCode,
+        metadata: { userId: media.user_id.toString(), autoApproved },
+        req,
+      },
       tx,
     );
   });
   // Rejected images are kept (never shown to members) so an appeal can be reviewed; the
   // retention job deletes them once the appeal window closes (SRS §8.2).
   await recomputeEligibility(media.user_id);
+  if (approve && autoApproved) return; // already live; the member was not waiting on anything
   await notify(media.user_id, {
     category: 'account',
     title: approve ? 'Photo approved' : 'Photo not approved',

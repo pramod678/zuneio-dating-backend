@@ -19,6 +19,11 @@ export const SETTING_DEFAULTS = {
   'reports.daily_cap': 10,
   'media.daily_upload_limit': 20,
   'media.max_bytes': 10 * 1024 * 1024,
+  // Photos that pass the automatic checks go live without waiting for staff:
+  // 0 = off (staff review every photo); 1 = when the content check (MODERATION_PROVIDER=vision) finds
+  // nothing; 2 = when the file checks pass, even without a content check (staff can remove it afterwards).
+  // A photo the content check rejects is never approved; one it flags waits for staff in modes 0 and 1.
+  'media.auto_approve_mode': 1,
   'otp.per_identifier_per_hour': 5,
   'otp.per_ip_per_hour': 30,
   'otp.resend_cooldown_seconds': 30,
@@ -126,6 +131,7 @@ export const SETTING_DEFAULTS = {
  */
 const TEXT = [1, 20_000];
 export const SETTING_RANGES = {
+  'media.auto_approve_mode': [0, 2],
   'profile.name_max': TEXT,
   'profile.pronouns_max': TEXT,
   'profile.bio_max': TEXT,
