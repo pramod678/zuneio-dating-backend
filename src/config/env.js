@@ -132,6 +132,10 @@ const schema = z.object({
     .string()
     .default('false')
     .transform((v) => v === 'true'),
+  // true = the API process also runs the BullMQ worker (photo processing, pushes, sweeps), for hosts with a
+  // single service and no separate `npm run worker` process (e.g. one Render web service). Without a worker
+  // uploaded photos stay "processing" and never get a URL.
+  RUN_WORKER_IN_API: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 
   // Named grievance contact shown in the app (FR-ACC-05; India IT Rules 2021 rule 3(2)). Required in production.
   GRIEVANCE_OFFICER_NAME: z.string().min(1),

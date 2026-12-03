@@ -7,6 +7,7 @@ import { lifecycle } from './common/lifecycle.js';
 import { errorReporter, storage } from './providers/index.js';
 import { attachRealtime, closeRealtime } from './realtime/socket.js';
 import { closeQueue, warnIfNoWorker } from './jobs/queue.js';
+import { startWorker } from './jobs/runWorker.js';
 import { createApp } from './app.js';
 
 const server = http.createServer(createApp());
@@ -14,6 +15,9 @@ const server = http.createServer(createApp());
 server.keepAliveTimeout = 65_000;
 server.headersTimeout = 66_000;
 attachRealtime(server);
+
+// Single-service hosting: process background jobs here instead of in a separate worker process.
+const worker = env.RUN_WORKER_IN_API && !env.JOBS_INLINE ? await startWorker() : null;
 
 server.listen(env.PORT, () => {
   logger.info(`Zuneio API listening on :${env.PORT} (${env.NODE_ENV})`);
@@ -23,7 +27,7 @@ server.listen(env.PORT, () => {
     else if (storage.check) logger.info(`File storage ready (STORAGE_PROVIDER=${env.STORAGE_PROVIDER})`);
   });
   // Gives `npm run dev` time to start its worker before checking.
-  if (!isProd) setTimeout(() => warnIfNoWorker().catch(() => {}), 5000).unref();
+  if (!isProd && !worker) setTimeout(() => warnIfNoWorker().catch(() => {}), 5000).unref();
 });
 
 /**
@@ -44,6 +48,7 @@ async function shutdown(signal, exitCode = 0) {
   if (env.SHUTDOWN_DRAIN_MS) await new Promise((resolve) => setTimeout(resolve, env.SHUTDOWN_DRAIN_MS));
   await closeRealtime();
   await new Promise((resolve) => server.close(resolve));
+  await worker?.close();
   await closeQueue();
   await prisma.$disconnect();
   redis.disconnect();
