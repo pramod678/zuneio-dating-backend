@@ -2,8 +2,7 @@
 /**
  * Checks an env file the way the API checks its environment at startup, without starting anything:
  *
- *   npm run env:check                      # .env
- *   npm run env:check -- .env.production   # before a deploy
+ *   npm run env:check                      # .env (the only settings file)
  *
  * Runs src/config/env.js and the provider checks in a clean child process that sees only that file,
  * then adds production readiness warnings. Prints variable names and problems, never values.
@@ -33,6 +32,7 @@ if (isProd) {
   if (!env.METRICS_TOKEN) warn.push('METRICS_TOKEN is empty: /metrics is off');
   if (env.ERROR_REPORTER === 'log') warn.push('ERROR_REPORTER=log: errors only reach the server log');
   if (env.BILLING_PROVIDER === 'none' && !env.RAZORPAY_ENABLED) warn.push('no billing: BILLING_PROVIDER=none and RAZORPAY_ENABLED=false, so nothing can be bought');
+  if (!env.ADMIN_MFA_ENABLED) warn.push('ADMIN_MFA_ENABLED=false: staff sign in to the admin console with a password alone');
   if (env.PUSH_PROVIDER === 'fcm') warn.push('FCM_SERVICE_ACCOUNT_FILE must exist on the server at the configured path');
 }
 if (env.MASTER_OTP_CODE) warn.push('MASTER_OTP_CODE is set' + (env.MASTER_OTP_IDENTIFIERS.trim() ? ' (limited to MASTER_OTP_IDENTIFIERS)' : ' for every number'));

@@ -78,3 +78,28 @@ export async function processMedia(mediaId) {
   logger.info({ mediaId: String(mediaId), decision: check.decision }, 'media processed');
   await recomputeEligibility(media.user_id);
 }
+
+/** Photos still "processing" this long after their last change are retried by the sweep. */
+const STUCK_AFTER_MS = 2 * 60 * 1000;
+
+/**
+ * Safety net for uploads whose job was lost (no worker was running, Redis was cleared, or the queue
+ * skipped a job ID it had already seen): processes every photo left in "processing". Safe to repeat,
+ * because processMedia does nothing for a photo that is no longer processing.
+ */
+export async function mediaSweep(now = new Date()) {
+  const stuck = await prisma.tbl_profile_media.findMany({
+    where: { moderation_status: 'processing', is_deleted: false, updated_date: { lt: new Date(now.getTime() - STUCK_AFTER_MS) } },
+    select: { media_id: true },
+    orderBy: { media_id: 'asc' },
+    take: 100,
+  });
+  for (const { media_id } of stuck) {
+    try {
+      await processMedia(media_id);
+    } catch (err) {
+      logger.error({ err, mediaId: String(media_id) }, 'stuck photo could not be processed');
+    }
+  }
+  if (stuck.length) logger.info({ count: stuck.length }, 'media sweep retried stuck photos');
+}

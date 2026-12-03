@@ -17,7 +17,7 @@ import { billingAdminRouter } from './routes/billing.routes.js';
 
 /**
  * Admin console API. Every feature router below sits behind the IP allow-list, the CSRF
- * header check, a live session, completed MFA and a current (non-temporary) password;
+ * header check, a live session, completed MFA (when ADMIN_MFA_ENABLED=true) and a current (non-temporary) password;
  * each route then checks its own permission key.
  */
 export const adminRouter = Router();

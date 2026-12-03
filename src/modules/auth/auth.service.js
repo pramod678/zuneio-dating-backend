@@ -8,7 +8,7 @@ import { consume, cooldown } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { logger } from '../../common/logger.js';
-import { otpProvider } from '../../providers/index.js';
+import { otpPrintedOnly, otpProvider } from '../../providers/index.js';
 import { ageFromDob } from '../profiles/profile.helpers.js';
 import { disconnectSession, disconnectUser } from '../../realtime/socket.js';
 import { verifyProviderToken } from './auth.social.js';
@@ -55,15 +55,17 @@ export async function requestOtp({ channel, identifier: raw, ip, deviceId }) {
   const s = await getSettings();
   const identifier = normalizeIdentifier(channel, raw);
 
-  // SRS §7.2: 5/hour per identifier, 30s resend cooldown, per-IP and per-device caps.
-  await consume(`otp:id:${sha256(identifier)}`, s['otp.per_identifier_per_hour'], 3600, 'AUTH_OTP_RATE_LIMITED', 'Too many codes requested. Try again later.');
+  // SRS §7.2: 5/hour per identifier, 30s resend cooldown, per-IP and per-device caps. A master identifier
+  // (MASTER_OTP_IDENTIFIERS) is never sent anything, so its per-identifier cap would only lock testers out;
+  // the per-IP and per-device caps, the code's expiry and its attempt limit still apply.
+  if (!usesMasterOtp(identifier)) await consume(`otp:id:${sha256(identifier)}`, s['otp.per_identifier_per_hour'], 3600, 'AUTH_OTP_RATE_LIMITED', 'Too many codes requested. Try again later.');
   await consume(`otp:ip:${ip}`, s['otp.per_ip_per_hour'], 3600, 'AUTH_OTP_RATE_LIMITED', 'Too many codes requested. Try again later.');
   if (deviceId) {
     await consume(`otp:dev:${sha256(deviceId)}`, s['otp.per_ip_per_hour'], 3600, 'AUTH_OTP_RATE_LIMITED', 'Too many codes requested. Try again later.');
   }
   await cooldown(`otp:${sha256(identifier)}`, s['otp.resend_cooldown_seconds'], 'AUTH_OTP_COOLDOWN', 'Please wait before requesting another code');
 
-  // Master identifiers still go through rate limits, expiry and attempt caps; only the code is fixed.
+  // Master identifiers still go through the IP and device limits, expiry and attempt caps; only the code is fixed.
   const master = usesMasterOtp(identifier);
   const code = master ? env.MASTER_OTP_CODE : randomDigits(6);
   await prisma.tbl_otp_request.create({
@@ -80,7 +82,10 @@ export async function requestOtp({ channel, identifier: raw, ip, deviceId }) {
   else await otpProvider.send({ channel, identifier, code });
 
   // The response is identical whether or not an account exists (prevents enumeration).
-  return { expiresInSeconds: s['otp.ttl_seconds'], resendAfterSeconds: s['otp.resend_cooldown_seconds'] };
+  // A console sender delivers nothing to a phone or inbox, so development builds get the code back to fill in.
+  // config/env.js refuses to start with the console provider in production, so this never leaves development.
+  const devCode = otpPrintedOnly(channel) && !master ? { devCode: code } : {};
+  return { expiresInSeconds: s['otp.ttl_seconds'], resendAfterSeconds: s['otp.resend_cooldown_seconds'], ...devCode };
 }
 
 /**

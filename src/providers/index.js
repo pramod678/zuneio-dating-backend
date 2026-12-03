@@ -1,9 +1,10 @@
 /**
  * Provider registry. Every external dependency sits behind a small interface so a real
  * vendor adapter can replace the dev adapter without touching business logic.
- * Dev adapters (console/local) are rejected at startup in production (see config/env.js).
+ * Dev adapters (console) are rejected at startup in production (see config/env.js).
  *
  *   otp.send({ channel, identifier, code })            -> Promise<void>
+ *   email.send({ to, subject, text, html? })            -> Promise<void> (EMAIL_PROVIDER=smtp; also sends email codes)
  *   storage.createUploadUrl({ key, mimeType, maxBytes }) -> { url, method, headers }
  *   storage.read(key) / storage.write(key, buf) / storage.remove(key)
  *   storage.createDownloadUrl(key, ttlSeconds, { contentType?, fileName? }) -> string
@@ -24,7 +25,7 @@ import { consoleOtp } from './otp/consoleOtp.js';
 import { msg91Otp } from './otp/msg91Otp.js';
 import { noneOtp } from './otp/noneOtp.js';
 import { twilioOtp } from './otp/twilioOtp.js';
-import { localStorage } from './storage/localStorage.js';
+import { smtpEmail, smtpEmailOtp } from './email/smtpEmail.js';
 import { consolePush } from './push/consolePush.js';
 import { fcmPush } from './push/fcmPush.js';
 import { logReporter } from './errors/logReporter.js';
@@ -46,9 +47,14 @@ function notConfigured(name, value) {
   });
 }
 
-export const otpProvider = { console: consoleOtp, msg91: msg91Otp, twilio: twilioOtp, none: noneOtp }[env.OTP_PROVIDER] ?? notConfigured('OTP_PROVIDER', env.OTP_PROVIDER);
+const otpSender = { console: consoleOtp, msg91: msg91Otp, twilio: twilioOtp, none: noneOtp }[env.OTP_PROVIDER] ?? notConfigured('OTP_PROVIDER', env.OTP_PROVIDER);
+// EMAIL_PROVIDER=smtp takes over email codes; phone codes always go through OTP_PROVIDER.
+const senderFor = (channel) => (channel === 'email' && env.EMAIL_PROVIDER === 'smtp' ? smtpEmailOtp : otpSender);
+export const otpProvider = { send: (args) => senderFor(args.channel).send(args) };
+/** True when a code on this channel is only printed to the server log (development), not delivered. */
+export const otpPrintedOnly = (channel) => senderFor(channel) === consoleOtp;
+export const emailProvider = env.EMAIL_PROVIDER === 'smtp' ? smtpEmail : null;
 const STORAGE = {
-  local: () => localStorage,
   s3: () =>
     createS3Storage({
       name: 's3',

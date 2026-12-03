@@ -88,14 +88,6 @@ async function asMember(member, fn) {
 
 const name = (m) => m.profile.display_name;
 
-/**
- * Local-storage upload links are built from the API's own PUBLIC_BASE_URL; send them to the API this
- * script talks to (they differ when a test server runs beside `npm run dev`). Cloud links are kept.
- */
-function uploadTarget(url) {
-  const u = new URL(url);
-  return u.pathname.startsWith('/dev-storage/') ? `${env.PUBLIC_BASE_URL}${u.pathname}` : url;
-}
 
 async function demoJpeg(seed, gender) {
   return sharp(Buffer.from(portraitSvg(seededRandom(seed), { gender }))).jpeg({ quality: 82 }).toBuffer();
@@ -233,7 +225,7 @@ async function verification(cast_, admin) {
     const selfie = await demoJpeg(9_001 * Number(m.user_id), m.profile.gender);
     const id = await asMember(m, async (call) => {
       const started = await call('POST', '/me/verification', { mimeType: 'image/jpeg', sizeBytes: selfie.length });
-      const up = await fetch(uploadTarget(started.upload.url), { method: started.upload.method ?? 'PUT', headers: started.upload.headers, body: selfie });
+      const up = await fetch(started.upload.url, { method: started.upload.method ?? 'PUT', headers: started.upload.headers, body: selfie });
       if (!up.ok) throw new Stop(`${name(m)}: selfie upload failed (HTTP ${up.status})`);
       const verificationId = started.verificationId ?? started.id;
       await call('POST', `/me/verification/${verificationId}/submit`);

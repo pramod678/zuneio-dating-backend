@@ -30,6 +30,8 @@ export async function startWorker() {
 
   // Recurring jobs. upsertJobScheduler is idempotent, so every worker can register them safely.
   const scheduler = new Queue(QUEUE_NAME, { connection: queueConnection() });
+  // Runs at once when a worker starts, so photos uploaded while no worker was running appear straight away.
+  await scheduler.upsertJobScheduler('media-sweep', { every: 5 * 60 * 1000 }, { name: 'media.sweep', data: {} });
   await scheduler.upsertJobScheduler('account-sweep', { every: 10 * 60 * 1000 }, { name: 'account.sweep', data: {} });
   await scheduler.upsertJobScheduler('growth-sweep', { every: 10 * 60 * 1000 }, { name: 'growth.sweep', data: {} });
   await scheduler.upsertJobScheduler('verification-sweep', { every: 10 * 60 * 1000 }, { name: 'verification.sweep', data: {} });

@@ -16,7 +16,6 @@ import { requestId } from './middleware/requestId.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { apiRouter } from './routes/index.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
-import { devStorageRouter } from './routes/devStorage.routes.js';
 
 export function createApp() {
   const app = express();
@@ -33,7 +32,7 @@ export function createApp() {
       customProps: (req, res) => ({ requestId: res.locals.requestId }),
       // Method, path and status only: no headers, bodies or query strings in logs.
       serializers: {
-        req: (req) => ({ method: req.method, url: req.url.split('?')[0].replace(/(\/dev-storage\/\w+\/).+/, '$1[token]') }),
+        req: (req) => ({ method: req.method, url: req.url.split('?')[0] }),
         res: (res) => ({ statusCode: res.statusCode }),
       },
     }),
@@ -71,8 +70,6 @@ export function createApp() {
     res.set('Content-Type', registry.contentType);
     return res.send(await registry.metrics());
   });
-
-  if (!isProd && env.STORAGE_PROVIDER === 'local') app.use('/dev-storage', devStorageRouter);
 
   app.use(
     express.json({

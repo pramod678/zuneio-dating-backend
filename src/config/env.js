@@ -5,7 +5,7 @@ const optional = (type) => z.preprocess((v) => (v === '' ? undefined : v), type.
 const splitList = (v) => v.split(',').map((x) => x.trim()).filter(Boolean);
 const iceUrls = (scheme) => (v) => splitList(v).every((u) => scheme.test(u));
 
-// Musix Digital's name for the storage setting (LOCAL | R2 | S3, any case) is the same setting as STORAGE_PROVIDER.
+// Musix Digital's name for the storage setting (R2 | S3, any case) is the same setting as STORAGE_PROVIDER.
 const input = { ...process.env };
 const documentProvider = input.DOCUMENT_UPLOAD_PROVIDER?.trim().toLowerCase();
 const storageProvider = input.STORAGE_PROVIDER?.trim().toLowerCase();
@@ -20,6 +20,10 @@ const schema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535),
   PUBLIC_BASE_URL: z.string().url(),
   DATABASE_URL: z.string().min(1),
+  // Interactive transaction limits (ms): wait for a pooled connection, then run. A far-away database
+  // (e.g. Neon in another region, ~0.5 s a query) needs more than Prisma's 2 s / 5 s defaults.
+  DB_TRANSACTION_MAX_WAIT_MS: z.coerce.number().int().min(1000).max(60000),
+  DB_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000),
   REDIS_URL: z.string().min(1),
   CORS_ORIGINS: z.string(),
   // Express "trust proxy": hops of load balancers in front of the API (needed for real client IPs).
@@ -35,6 +39,9 @@ const schema = z.object({
   RISK_HASH_SECRET: z.string().min(32),
   MEDIA_URL_SECRET: z.string().min(32),
 
+  // Two-step verification (authenticator app) after an admin console password sign-in: true or false.
+  // false lets staff in with a password alone; switching back to true asks every open session for a code.
+  ADMIN_MFA_ENABLED: z.enum(['true', 'false']).transform((v) => v === 'true'),
   ADMIN_MFA_ENC_KEY: z.string().regex(/^[0-9a-f]{64}$/i, 'must be 32 bytes as 64 hex chars'),
   // Chat and evidence encryption at rest (FR-MSG-05): "keyId:64hex" entries, newest first. Older
   // keys stay listed during a rotation so existing messages remain readable.
@@ -71,13 +78,18 @@ const schema = z.object({
   TWILIO_MESSAGING_SERVICE_SID: optional(z.string().regex(/^MG[0-9a-f]{32}$/i, 'a Messaging Service SID (MG…)')),
   SENDGRID_API_KEY: optional(z.string().min(16)),
   EMAIL_FROM: optional(z.string().email()),
-  EMAIL_PROVIDER: z.enum(['console', 'ses', 'sendgrid']).default('console'),
-  // Where photos, voice notes, selfies and exports are kept. local = this computer (development only);
-  // s3 = Amazon S3 (or another S3-compatible service via S3_ENDPOINT); r2 = Cloudflare R2. Files are always
-  // private: members and staff get short-lived signed links, never a public bucket URL.
-  STORAGE_PROVIDER: z.enum(['local', 's3', 'r2']).default('local'),
-  // Required with STORAGE_PROVIDER=local.
-  LOCAL_STORAGE_DIR: optional(z.string().min(1)),
+  // smtp: email sign-in codes go out over SMTP (MAIL_*); phone codes still use OTP_PROVIDER.
+  EMAIL_PROVIDER: z.enum(['console', 'ses', 'sendgrid', 'smtp']).default('console'),
+  MAIL_HOST: optional(z.string().min(1)),
+  MAIL_PORT: optional(z.coerce.number().int().min(1).max(65535)),
+  MAIL_USER: optional(z.string().min(1)),
+  MAIL_PASSWORD: optional(z.string().min(1)),
+  // Sender shown to members, e.g. "Zuneio <you@gmail.com>". Gmail only sends as the signed-in account or its aliases.
+  MAIL_FROM: optional(z.string().min(3)),
+  // Where photos, voice notes, selfies and exports are kept: r2 = Cloudflare R2, s3 = Amazon S3 (or another
+  // S3-compatible service via S3_ENDPOINT). There is no local-disk option. Files are always private: members
+  // and staff get short-lived signed links (or R2_PUBLIC_URL links for approved photos), never a bucket listing.
+  STORAGE_PROVIDER: z.enum(['s3', 'r2']),
   S3_AWS_REGION: optional(z.string().regex(/^[a-z0-9-]+$/, 'an AWS region, e.g. ap-south-1')),
   S3_AWS_ACCESS_KEY: optional(z.string().min(16)),
   S3_AWS_ACCESS_SECRET_KEY: optional(z.string().min(16)),
@@ -188,7 +200,6 @@ const parsed = schema
     const need = (keys, why) => {
       for (const k of keys) if (!e[k]) ctx.addIssue({ code: 'custom', path: [k], message: `required ${why}` });
     };
-    if (e.STORAGE_PROVIDER === 'local') need(['LOCAL_STORAGE_DIR'], 'when STORAGE_PROVIDER=local');
     if (e.STORAGE_PROVIDER === 's3') {
       need(['S3_AWS_REGION', 'S3_AWS_ACCESS_KEY', 'S3_AWS_ACCESS_SECRET_KEY', 'S3_BUCKET_NAME', 'S3_SERVER_SIDE_ENCRYPTION'], 'when STORAGE_PROVIDER=s3');
       if (e.S3_SERVER_SIDE_ENCRYPTION === 'aws:kms') need(['S3_KMS_KEY_ID'], 'when S3_SERVER_SIDE_ENCRYPTION=aws:kms');
@@ -196,6 +207,9 @@ const parsed = schema
     if (e.STORAGE_PROVIDER === 'r2') need(['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME'], 'when STORAGE_PROVIDER=r2');
     if (e.OTP_PROVIDER === 'msg91') {
       need(['MSG91_AUTH_KEY', 'MSG91_SMS_TEMPLATE_ID', 'MSG91_EMAIL_TEMPLATE_ID', 'MSG91_EMAIL_DOMAIN', 'MSG91_EMAIL_FROM'], 'when OTP_PROVIDER=msg91');
+    }
+    if (e.EMAIL_PROVIDER === 'smtp') {
+      need(['MAIL_HOST', 'MAIL_PORT', 'MAIL_USER', 'MAIL_PASSWORD', 'MAIL_FROM'], 'when EMAIL_PROVIDER=smtp');
     }
     if (e.OTP_PROVIDER === 'twilio') {
       need(['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'SENDGRID_API_KEY', 'EMAIL_FROM'], 'when OTP_PROVIDER=twilio');
@@ -253,7 +267,6 @@ if (isProd) {
   const devOnly = [
     ['OTP_PROVIDER', 'console'],
     ['EMAIL_PROVIDER', 'console'],
-    ['STORAGE_PROVIDER', 'local'],
     ['PUSH_PROVIDER', 'console'],
     ['BILLING_PROVIDER', 'dev'],
   ].filter(([k, v]) => env[k] === v);

@@ -1,6 +1,9 @@
 import { PrismaClient } from '@prisma/client';
+import { env } from '../config/env.js';
 
-export const prisma = new PrismaClient();
+export const prisma = new PrismaClient({
+  transactionOptions: { maxWait: env.DB_TRANSACTION_MAX_WAIT_MS, timeout: env.DB_TRANSACTION_TIMEOUT_MS },
+});
 
 /** Serialize a pair-level critical section inside a transaction (e.g. mutual-match creation). */
 export async function lockPair(tx, a, b) {

@@ -59,6 +59,11 @@ export const SETTING_DEFAULTS = {
   // Photo verification (FR-PROF-09).
   'verification.attempts_per_day': 3,
   'verification.challenge_minutes': 10,
+  // On-phone face check before a selfie is sent (Apple Vision / Google ML Kit). Staff still decide.
+  'verification.face_check_enabled': 1,
+  // The face's width as a percentage of the photo's shorter side, and how far the head may turn left or right.
+  'verification.min_face_percent': 20,
+  'verification.max_face_turn_degrees': 25,
   // Subscriptions and boosts (FR-MON). Free-tier allowances stay under likes.*.
   'billing.boost_minutes': 30,
   'billing.monthly_credit_valid_days': 30,
@@ -142,6 +147,9 @@ export const SETTING_RANGES = {
   'account.deletion_reason_max': TEXT,
   'growth.invite_code_max': [4, 100],
   'verification.max_bytes': [100_000, 100_000_000],
+  'verification.face_check_enabled': [0, 1],
+  'verification.min_face_percent': [5, 90],
+  'verification.max_face_turn_degrees': [5, 90],
 };
 
 let cache = null;

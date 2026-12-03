@@ -11,7 +11,7 @@ import { decrypt, encrypt, randomToken, sha256 } from '../../common/crypto.js';
 import { consume } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
-import { ADMIN_COOKIE, adminSession, requireMfa } from '../../middleware/adminAuth.js';
+import { ADMIN_COOKIE, adminSession, mfaSatisfied, requireMfa } from '../../middleware/adminAuth.js';
 import { hashPassword, passwordProblem, verifyPassword } from './password.js';
 
 authenticator.options = { window: 1 };
@@ -37,7 +37,9 @@ export function adminProfile(admin, session) {
     role: { key: admin.role.role_key, name: admin.role.name },
     permissions: admin.role.permissions.map((p) => p.permission_key).sort(),
     mfaEnrolled: admin.mfa_enabled,
-    mfaVerified: session.mfa_verified,
+    mfaRequired: env.ADMIN_MFA_ENABLED,
+    // True when the session may use the console: it passed MFA, or MFA is off.
+    mfaVerified: mfaSatisfied(session),
     mustChangePassword: admin.must_change_password,
   };
 }
@@ -74,7 +76,13 @@ adminAuthRouter.post('/login', async (req, res) => {
     prisma.tbl_admin_user.update({
       where: { admin_id: admin.admin_id },
       // Legacy bcrypt (or weaker Argon2) hashes are upgraded transparently on a correct password.
-      data: { failed_attempts: 0, locked_until: null, ...(check.needsRehash ? { password_hash: await hashPassword(password) } : {}) },
+      data: {
+        failed_attempts: 0,
+        locked_until: null,
+        // With MFA off the password is the whole sign-in; otherwise it is recorded after the code.
+        ...(env.ADMIN_MFA_ENABLED ? {} : { last_login_at: new Date() }),
+        ...(check.needsRehash ? { password_hash: await hashPassword(password) } : {}),
+      },
     }),
     prisma.tbl_admin_session.create({
       data: {
@@ -87,14 +95,22 @@ adminAuthRouter.post('/login', async (req, res) => {
     }),
   ]);
   res.cookie(ADMIN_COOKIE, token, cookieOptions());
-  ok(res, { mfaEnrolled: admin.mfa_enabled, mustChangePassword: admin.must_change_password, next: admin.mfa_enabled ? 'mfa_verify' : 'mfa_setup' });
+  if (!env.ADMIN_MFA_ENABLED) await audit({ actorType: 'admin', actorId: admin.admin_id, action: 'admin.sign_in', metadata: { mfa: 'off' }, req });
+  const next = env.ADMIN_MFA_ENABLED ? (admin.mfa_enabled ? 'mfa_verify' : 'mfa_setup') : admin.must_change_password ? 'password' : 'console';
+  ok(res, { mfaRequired: env.ADMIN_MFA_ENABLED, mfaEnrolled: admin.mfa_enabled, mustChangePassword: admin.must_change_password, next });
 });
 
 // Everything below needs a (possibly not yet MFA-verified) session.
 adminAuthRouter.use(adminSession);
 
+/** MFA steps exist only while ADMIN_MFA_ENABLED=true. */
+function mfaOn(req, res, next) {
+  if (!env.ADMIN_MFA_ENABLED) throw badRequest('ADMIN_MFA_DISABLED', 'Two-step verification is switched off');
+  next();
+}
+
 /** Mandatory MFA enrolment at first sign-in (SRS §4). The secret is shown exactly once. */
-adminAuthRouter.post('/mfa/setup', async (req, res) => {
+adminAuthRouter.post('/mfa/setup', mfaOn, async (req, res) => {
   if (req.admin.mfa_enabled) throw badRequest('ADMIN_MFA_ALREADY_ENROLLED', 'MFA is already set up');
   const secret = authenticator.generateSecret();
   await prisma.tbl_admin_user.update({ where: { admin_id: req.admin.admin_id }, data: { mfa_secret_enc: encrypt(secret) } });
@@ -109,7 +125,7 @@ async function checkTotp(admin, code) {
   if (!fresh) throw unauthorized('ADMIN_MFA_INVALID', 'That code is not valid');
 }
 
-adminAuthRouter.post('/mfa/enable', async (req, res) => {
+adminAuthRouter.post('/mfa/enable', mfaOn, async (req, res) => {
   const { code } = parse(z.object({ code: z.string().regex(/^\d{6}$/) }), req.body);
   if (req.admin.mfa_enabled) throw badRequest('ADMIN_MFA_ALREADY_ENROLLED', 'MFA is already set up');
   await consume(`admin:mfa:${req.admin.admin_id}`, 10, 900, 'ADMIN_MFA_RATE_LIMITED', 'Too many attempts');
@@ -122,7 +138,7 @@ adminAuthRouter.post('/mfa/enable', async (req, res) => {
   ok(res, { mfaVerified: true });
 });
 
-adminAuthRouter.post('/mfa/verify', async (req, res) => {
+adminAuthRouter.post('/mfa/verify', mfaOn, async (req, res) => {
   const { code } = parse(z.object({ code: z.string().regex(/^\d{6}$/) }), req.body);
   if (!req.admin.mfa_enabled) throw badRequest('ADMIN_MFA_NOT_SETUP', 'Set up MFA first');
   await consume(`admin:mfa:${req.admin.admin_id}`, 10, 900, 'ADMIN_MFA_RATE_LIMITED', 'Too many attempts');

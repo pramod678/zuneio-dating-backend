@@ -48,9 +48,12 @@ export async function adminSession(req, res, next) {
   next();
 }
 
-/** MFA is mandatory for every staff account before any console access (SRS §2, §4). */
+/** Whether this session may use the console: it passed MFA, or MFA is switched off (ADMIN_MFA_ENABLED=false). */
+export const mfaSatisfied = (session) => !env.ADMIN_MFA_ENABLED || session.mfa_verified;
+
+/** With ADMIN_MFA_ENABLED=true, MFA is mandatory for every staff account before any console access (SRS §2, §4). */
 export function requireMfa(req, res, next) {
-  if (!req.adminSession.mfa_verified) throw forbidden('ADMIN_MFA_REQUIRED', 'Multi-factor authentication is required');
+  if (!mfaSatisfied(req.adminSession)) throw forbidden('ADMIN_MFA_REQUIRED', 'Multi-factor authentication is required');
   next();
 }
 
