@@ -9,6 +9,7 @@ import { audit } from '../../common/audit.js';
 import { storage, verificationProvider } from '../../providers/index.js';
 import { notify } from '../notifications/notifications.service.js';
 import { enqueue } from '../../jobs/queue.js';
+import { decodeTemplate } from '../../providers/local/localVision.js';
 import { ALLOWED_MIME } from '../media/media.routes.js';
 
 /**
@@ -26,12 +27,27 @@ export const POSES = [
   { code: 'wave', label: 'Wave', instruction: 'Hold up an open hand, palm facing the camera', icon: 'wave' },
   { code: 'point_up', label: 'Point up', instruction: 'Point at the ceiling with one finger', icon: 'point_up' },
 ];
-const poseOf = (code) => POSES.find((p) => p.code === code) ?? null;
+/**
+ * The live face scan (method face_scan): the app guides the member to look straight, then turn their
+ * head to each side, and uploads one frame for each. The turns prove a live person; the straight frame
+ * is matched to the profile photos.
+ */
+export const FACE_SCAN = {
+  code: 'face_scan',
+  label: 'Face scan',
+  instruction: 'Look straight at the camera, then slowly turn your head to one side and then the other',
+  icon: 'face',
+};
+const TURN_FRAMES = ['turn1', 'turn2'];
+const poseOf = (code) => (code === FACE_SCAN.code ? FACE_SCAN : (POSES.find((p) => p.code === code) ?? null));
+/** Storage key of a face scan's turned frame (raw upload; `.jpg` once processed). */
+const turnKey = (selfieKey, frame) => `${selfieKey.replace(/\.jpg$/, '')}-${frame}`;
 
 export const REJECTION_REASONS = {
   pose_mismatch: 'The pose in your selfie didn’t match the one we asked for.',
   face_not_visible: 'We couldn’t see your face clearly. Face the camera in good light, without sunglasses or a mask.',
-  not_matching_photos: 'We couldn’t match your selfie to your profile photos. Make sure your photos clearly show you.',
+  not_matching_photos: 'We couldn’t match your face to your profile photos. Make sure your photos clearly show you.',
+  scan_incomplete: 'We couldn’t complete the face scan. Keep your face inside the oval and slowly turn your head to each side when asked.',
   image_quality: 'The selfie was too dark or blurry to review.',
   other: 'We couldn’t verify this selfie. You can try again.',
 };
@@ -60,8 +76,11 @@ export async function memberStatus(user) {
   return verificationView(fresh, await latestFor(user.user_id));
 }
 
-/** Step 1: a fresh pose and a signed URL for the selfie. */
-export async function startVerification(user, { mimeType, sizeBytes }, req) {
+/**
+ * Step 1: a signed upload URL for the selfie and either a fresh pose (method photo_pose) or, for the
+ * live face scan (method face_scan), two more URLs for the turned frames.
+ */
+export async function startVerification(user, { mimeType, sizeBytes, method = 'photo_pose' }, req) {
   const fresh = await prisma.tbl_user_master.findUnique({ where: { user_id: user.user_id } });
   if (fresh.photo_verified_at) throw conflict('VERIFY_ALREADY_VERIFIED', 'You’re already verified');
   // Photos still being checked or waiting for review count too, so new members can verify during onboarding
@@ -78,15 +97,21 @@ export async function startVerification(user, { mimeType, sizeBytes }, req) {
 
   // A different pose from the last attempt, chosen with a CSPRNG.
   const choices = POSES.filter((p) => p.code !== latest?.pose_code);
-  const pose = choices[crypto.randomInt(choices.length)];
+  const pose = method === 'face_scan' ? FACE_SCAN : choices[crypto.randomInt(choices.length)];
   const minutes = s['verification.challenge_minutes'];
   const key = `verification/${user.user_id}/${crypto.randomUUID()}`;
   // An earlier unfinished attempt is replaced.
   await expireAwaiting(user.user_id);
   const row = await prisma.tbl_user_verification.create({
-    data: { user_id: user.user_id, pose_code: pose.code, selfie_key: key, challenge_expires_at: new Date(Date.now() + minutes * 60_000), provider: verificationProvider.name },
+    data: { user_id: user.user_id, method, pose_code: pose.code, selfie_key: key, challenge_expires_at: new Date(Date.now() + minutes * 60_000), provider: verificationProvider.name },
   });
   const upload = await storage.createUploadUrl({ key, mimeType, maxBytes: sizeBytes, ttlSeconds: minutes * 60 });
+  if (method === 'face_scan') {
+    const uploads = {};
+    for (const frame of TURN_FRAMES) uploads[frame] = await storage.createUploadUrl({ key: turnKey(key, frame), mimeType, maxBytes: sizeBytes, ttlSeconds: minutes * 60 });
+    await audit({ actorType: 'user', actorId: user.user_id, action: 'verification.started', objectType: 'verification', objectId: row.verification_id, metadata: { method }, req });
+    return { ...verificationView(fresh, row), upload, uploads };
+  }
   await audit({ actorType: 'user', actorId: user.user_id, action: 'verification.started', objectType: 'verification', objectId: row.verification_id, metadata: { pose: pose.code }, req });
   return { ...verificationView(fresh, row), upload };
 }
@@ -95,7 +120,21 @@ async function removeEvidence(row) {
   if (row.selfie_key) {
     await storage.remove(row.selfie_key).catch((err) => logger.error({ err }, 'could not remove a verification selfie'));
     if (!row.selfie_key.endsWith('.jpg')) await storage.remove(`${row.selfie_key}.jpg`).catch(() => {});
+    if (row.method === 'face_scan') {
+      for (const frame of TURN_FRAMES) {
+        const k = turnKey(row.selfie_key, frame);
+        await storage.remove(k).catch(() => {});
+        await storage.remove(`${k}.jpg`).catch(() => {});
+      }
+    }
   }
+}
+
+/** Decodes, upright-rotates and re-encodes an uploaded frame (drops EXIF/GPS); throws if unusable. */
+async function normaliseFrame(input) {
+  const meta = await sharp(input, { limitInputPixels: 40_000_000 }).metadata();
+  if ((meta.width ?? 0) < 300 || (meta.height ?? 0) < 300) throw new Error('too small');
+  return sharp(input, { limitInputPixels: 40_000_000 }).rotate().resize(1080, 1350, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
 }
 
 async function expireAwaiting(userId) {
@@ -123,16 +162,36 @@ export async function submitSelfie(user, verificationId, req) {
   }
   let output;
   try {
-    const meta = await sharp(input, { limitInputPixels: 40_000_000 }).metadata();
-    if ((meta.width ?? 0) < 300 || (meta.height ?? 0) < 300) throw new Error('too small');
-    output = await sharp(input, { limitInputPixels: 40_000_000 }).rotate().resize(1080, 1350, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+    output = await normaliseFrame(input);
   } catch {
     await storage.remove(row.selfie_key).catch(() => {});
     throw badRequest('VERIFY_INVALID_FILE', 'We couldn’t use this photo. Take a clear selfie, at least 300 × 300 pixels.');
   }
+  // A face scan also needs both turned frames.
+  const turns = [];
+  if (row.method === 'face_scan') {
+    for (const frame of TURN_FRAMES) {
+      let raw;
+      try {
+        raw = await storage.read(turnKey(row.selfie_key, frame));
+      } catch {
+        throw badRequest('VERIFY_NOT_UPLOADED', 'The face scan hasn’t finished uploading yet');
+      }
+      try {
+        turns.push(await normaliseFrame(raw));
+      } catch {
+        throw badRequest('VERIFY_INVALID_FILE', 'We couldn’t use this face scan. Try again in good light.');
+      }
+    }
+  }
   const processedKey = `${row.selfie_key}.jpg`;
   await storage.write(processedKey, output);
   await storage.remove(row.selfie_key);
+  for (const [i, frame] of TURN_FRAMES.entries()) {
+    if (!turns[i]) continue;
+    await storage.write(`${turnKey(row.selfie_key, frame)}.jpg`, turns[i]);
+    await storage.remove(turnKey(row.selfie_key, frame)).catch(() => {});
+  }
   const sent = await verificationProvider.submit({ verificationId: row.verification_id, userId: user.user_id, poseCode: row.pose_code, selfie: output });
   const updated = await prisma.tbl_user_verification.update({
     where: { verification_id: row.verification_id },
@@ -147,7 +206,45 @@ export async function submitSelfie(user, verificationId, req) {
 /** Staff decision. The selfie is deleted straight after; only the outcome and dates are kept. */
 export async function decide(admin, verificationId, { decision, reason }, req) {
   if (decision === 'reject' && !REJECTION_REASONS[reason]) throw badRequest('VERIFY_INVALID_REASON', 'Choose a reason');
+  // A staff approval keeps a face template too (taken from the selfie before it is deleted), so later
+  // profile photos are checked against this person.
+  if (decision === 'approve' && verificationProvider.template) await saveTemplateFromSelfie(verificationId);
   return applyDecision({ actorType: 'admin', adminId: admin.admin_id }, verificationId, { decision, reason }, req);
+}
+
+/**
+ * The face template of a member's approved face scan (Float32Array), or null when they aren't verified.
+ * Kept (as base64) in the approved verification's provider_ref, so a revoked badge or a deleted
+ * account stops it being used. It is 128 numbers, not an image.
+ */
+export async function ownerTemplate(userId) {
+  const user = await prisma.tbl_user_master.findUnique({ where: { user_id: userId }, select: { photo_verified_at: true } });
+  if (!user?.photo_verified_at) return null;
+  const v = await prisma.tbl_user_verification.findFirst({ where: { user_id: userId, status: 'approved' }, orderBy: { verification_id: 'desc' }, select: { provider_ref: true } });
+  try {
+    const t = JSON.parse(v?.provider_ref ?? 'null')?.template;
+    return t ? decodeTemplate(t) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveTemplateFromSelfie(verificationId) {
+  const row = await prisma.tbl_user_verification.findUnique({ where: { verification_id: verificationId } });
+  if (!row?.selfie_key || row.status !== 'pending') return;
+  try {
+    const template = await verificationProvider.template(await storage.read(row.selfie_key));
+    if (!template) return;
+    let ref = {};
+    try {
+      ref = JSON.parse(row.provider_ref ?? '{}') ?? {};
+    } catch {
+      ref = {};
+    }
+    await prisma.tbl_user_verification.update({ where: { verification_id: verificationId }, data: { provider_ref: JSON.stringify({ ...ref, template }) } });
+  } catch (err) {
+    logger.warn({ err: err.message, verificationId: String(verificationId) }, 'could not keep a face template from the selfie');
+  }
 }
 
 /**
@@ -174,14 +271,15 @@ export async function autoCheckVerification(verificationId) {
   try {
     const photos = [];
     for (const m of media) photos.push(await storage.read(m.public_key).catch(() => null));
-    result = await verificationProvider.compare(await storage.read(row.selfie_key), photos.filter(Boolean));
+    const turns = row.method === 'face_scan' ? await Promise.all(TURN_FRAMES.map((f) => storage.read(`${turnKey(row.selfie_key, f)}.jpg`))) : null;
+    result = await verificationProvider.compare(await storage.read(row.selfie_key), photos.filter(Boolean), { turns });
   } catch (err) {
     logger.warn({ err: err.message, verificationId: String(verificationId) }, 'automatic selfie check failed; left for staff');
     result = { decision: 'review', reason: 'check_failed', error: String(err.message ?? err).slice(0, 200) };
   }
   await prisma.tbl_user_verification.updateMany({
     where: { verification_id: verificationId, status: 'pending' },
-    data: { provider_ref: JSON.stringify({ ...result, at: new Date().toISOString() }).slice(0, 1000) },
+    data: { provider_ref: JSON.stringify({ ...result, at: new Date().toISOString() }) },
   });
   if (result.decision !== 'approve' && result.decision !== 'reject') return;
   try {
@@ -217,6 +315,8 @@ async function applyDecision(actor, verificationId, { decision, reason }, req) {
   });
   await removeEvidence(row);
   await prisma.tbl_user_verification.update({ where: { verification_id: verificationId }, data: { selfie_key: null, evidence_deleted_at: new Date() } });
+  // Now that we know their face: every live profile photo must show them.
+  if (decision === 'approve') await enqueue('media.match_owner', { userId: row.user_id.toString() }, { jobId: `match-owner-${verificationId}` });
   await notify(
     row.user_id,
     decision === 'approve'

@@ -65,8 +65,9 @@ const faceImage = (buffer) =>
   sharp(buffer).rotate().resize(FACE_MAX_SIDE, FACE_MAX_SIDE, { fit: 'inside', withoutEnlargement: true }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
 
 /**
- * Faces in the image, largest first: { score, height (share of the image height), descriptor? }.
- * `descriptors` adds the 128-number recognition descriptor to each face.
+ * Faces in the image, largest first: { score, height (share of the image height), descriptor?, yaw? }.
+ * `descriptors` adds the 128-number recognition descriptor and `yaw`: where the nose tip sits between
+ * the outer eye corners, from -1 (turned fully to one side) through 0 (facing the camera) to 1.
  */
 async function faces(buffer, { descriptors = false } = {}) {
   await init();
@@ -78,9 +79,17 @@ async function faces(buffer, { descriptors = false } = {}) {
   return found
     .map((f) => {
       const d = f.detection ?? f;
-      return { score: d.score, height: d.box.height / img.info.height, descriptor: f.descriptor ?? null };
+      return { score: d.score, height: d.box.height / img.info.height, descriptor: f.descriptor ?? null, yaw: f.landmarks ? yawOf(f.landmarks.positions) : null };
     })
     .sort((a, b) => b.height - a.height);
+}
+
+/** Head turn from 68-point landmarks: nose tip (30) between the outer eye corners (36, 45). */
+function yawOf(points) {
+  const left = points[36].x;
+  const right = points[45].x;
+  if (right - left < 1) return null;
+  return round(((points[30].x - left) / (right - left) - 0.5) * 2);
 }
 
 async function contentScores(buffer) {
@@ -88,6 +97,13 @@ async function contentScores(buffer) {
   const img = await sharp(buffer).resize(NSFW_SIZE, NSFW_SIZE, { fit: 'fill' }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const predictions = await withTensor(img, (t) => nsfw.classify(t, 5));
   return Object.fromEntries(predictions.map((p) => [p.className, round(p.probability)]));
+}
+
+/** Face template <-> text: the 128 float32 values as base64 (684 characters). */
+export const encodeTemplate = (descriptor) => Buffer.from(Float32Array.from(descriptor).buffer).toString('base64');
+export function decodeTemplate(text) {
+  const b = Buffer.from(text, 'base64');
+  return b.length === 512 ? new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)) : null;
 }
 
 export const localVision = {

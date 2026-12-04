@@ -7,7 +7,7 @@ import { notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { storage } from '../../../providers/index.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
-import { decide, POSES, REJECTION_REASONS, revokeBadge } from '../../verification/verification.service.js';
+import { decide, FACE_SCAN, POSES, REJECTION_REASONS, revokeBadge } from '../../verification/verification.service.js';
 
 /**
  * Verification queue (SRS §4): the selfie next to the member's approved photos and the pose asked
@@ -21,7 +21,9 @@ const SELFIE_TTL = 300;
 function autoCheckOf(v) {
   if (v.provider !== 'local' || !v.provider_ref) return null;
   try {
-    return JSON.parse(v.provider_ref);
+    const check = JSON.parse(v.provider_ref);
+    delete check.template; // the face template stays on the server
+    return check;
   } catch {
     return null;
   }
@@ -33,7 +35,7 @@ function caseSummary(v) {
     userId: v.user_id.toString(),
     memberName: v.user?.profile?.display_name ?? null,
     status: v.status,
-    pose: POSES.find((p) => p.code === v.pose_code) ?? { code: v.pose_code, label: v.pose_code },
+    pose: v.pose_code === FACE_SCAN.code ? FACE_SCAN : (POSES.find((p) => p.code === v.pose_code) ?? { code: v.pose_code, label: v.pose_code }),
     provider: v.provider,
     autoCheck: autoCheckOf(v),
     submittedAt: v.submitted_at,
@@ -45,7 +47,7 @@ function caseSummary(v) {
 }
 
 verificationAdminRouter.get('/verification/meta', canReview, (req, res) => {
-  ok(res, { reasons: Object.entries(REJECTION_REASONS).map(([code, memberMessage]) => ({ code, memberMessage })), poses: POSES });
+  ok(res, { reasons: Object.entries(REJECTION_REASONS).map(([code, memberMessage]) => ({ code, memberMessage })), poses: [...POSES, FACE_SCAN] });
 });
 
 verificationAdminRouter.get('/verification/cases', canReview, async (req, res) => {
@@ -74,9 +76,13 @@ verificationAdminRouter.get('/verification/cases/:id', canReview, async (req, re
   if (selfieUrl) {
     await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: 'verification.selfie_viewed', objectType: 'verification', objectId: id, req });
   }
+  // A live face scan also has the two turned frames (stored next to the selfie).
+  const base = v.selfie_key?.replace(/\.jpg$/, '');
+  const turnUrls = selfieUrl && v.method === 'face_scan' ? ['turn1', 'turn2'].map((f) => storage.createDownloadUrl(`${base}-${f}.jpg`, SELFIE_TTL)) : [];
   ok(res, {
     ...caseSummary(v),
     selfieUrl,
+    turnUrls,
     photos: v.user.media.filter((m) => m.public_key).map((m) => ({ id: m.media_id.toString(), url: storage.createDownloadUrl(m.public_key, SELFIE_TTL), approved: m.moderation_status === 'approved' })),
     memberVerifiedAt: v.user.photo_verified_at,
     previousAttempts: await prisma.tbl_user_verification.count({ where: { user_id: v.user_id, verification_id: { lt: id }, status: { in: ['approved', 'rejected', 'revoked'] } } }),

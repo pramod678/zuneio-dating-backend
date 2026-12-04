@@ -12,7 +12,7 @@ verificationRouter.get('/', async (req, res) => {
 });
 
 verificationRouter.post('/', async (req, res) => {
-  const body = parse(z.object({ mimeType: z.string(), sizeBytes: z.number().int().positive() }), req.body);
+  const body = parse(z.object({ mimeType: z.string(), sizeBytes: z.number().int().positive(), method: z.enum(['photo_pose', 'face_scan']).default('photo_pose') }), req.body);
   ok(res, await startVerification(req.user, body, req), 201);
 });
 

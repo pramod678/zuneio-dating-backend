@@ -1,4 +1,4 @@
-import { mediaSweep, processMedia } from '../modules/media/media.processor.js';
+import { matchOwnerPhotos, mediaSweep, processMedia } from '../modules/media/media.processor.js';
 import { deliverPush } from '../modules/notifications/notifications.service.js';
 import { buildExport, sweepAccounts } from '../modules/account/account.service.js';
 import { growthSweep, notifyCityOpened } from '../modules/growth/growth.service.js';
@@ -12,6 +12,8 @@ export const handlers = {
   'media.process': ({ mediaId }) => processMedia(BigInt(mediaId)),
   // Scheduled: photos whose processing job was lost.
   'media.sweep': () => mediaSweep(),
+  // After a member is verified: their profile photos must show the verified face.
+  'media.match_owner': ({ userId }) => matchOwnerPhotos(BigInt(userId)),
   'notification.push': ({ notificationId }) => deliverPush(BigInt(notificationId)),
   'account.export': ({ exportId }) => buildExport(BigInt(exportId)),
   // Scheduled (see worker.js): due account deletions and expired export files.

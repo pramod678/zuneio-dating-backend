@@ -6,6 +6,7 @@ import { moderationProvider, storage } from '../../providers/index.js';
 import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { getSettings } from '../../common/settings.js';
 import { notify } from '../notifications/notifications.service.js';
+import { ownerTemplate } from '../verification/verification.service.js';
 
 const ACCEPTED_FORMATS = new Set(['jpeg', 'png', 'webp', 'heif']);
 const MAX_PIXELS = 40_000_000;
@@ -60,7 +61,7 @@ export async function processMedia(mediaId) {
   // The content check never approves on its own failure: an error means "a person decides".
   let check;
   try {
-    check = await moderationProvider.checkImage(output);
+    check = await moderationProvider.checkImage(output, { owner: await ownerTemplate(media.user_id) });
   } catch (err) {
     logger.warn({ err: err.message, mediaId: String(mediaId) }, 'photo content check failed; sending to staff review');
     check = { decision: 'review', labels: { error: String(err.message ?? err).slice(0, 200) } };
@@ -117,7 +118,7 @@ export async function recheckMedia(mediaId, { live = false } = {}) {
   if (!media || media.is_deleted || !eligible || !media.public_key) return null;
   let check;
   try {
-    check = await moderationProvider.checkImage(await storage.read(media.public_key));
+    check = await moderationProvider.checkImage(await storage.read(media.public_key), { owner: await ownerTemplate(media.user_id) });
   } catch (err) {
     check = { decision: 'review', labels: { error: String(err.message ?? err).slice(0, 200) } };
   }
@@ -136,6 +137,25 @@ export async function recheckMedia(mediaId, { live = false } = {}) {
     }
   }
   return { status, error: check.labels?.error ?? null };
+}
+
+/**
+ * After a member is verified: re-checks each of their live and waiting profile photos against their face,
+ * so a photo of someone else is taken down (rejected as not_the_member, which they can appeal).
+ */
+export async function matchOwnerPhotos(userId) {
+  if (moderationProvider.name === 'manual' || !(await ownerTemplate(userId))) return;
+  const photos = await prisma.tbl_profile_media.findMany({
+    where: { user_id: userId, is_deleted: false, moderation_status: { in: ['approved', 'pending_review'] }, public_key: { not: null } },
+    select: { media_id: true },
+  });
+  for (const { media_id } of photos) {
+    try {
+      await recheckMedia(media_id, { live: true });
+    } catch (err) {
+      logger.error({ err, mediaId: String(media_id) }, 'could not match a photo to its owner');
+    }
+  }
 }
 
 /** Photos still "processing" this long after their last change are retried by the sweep. */

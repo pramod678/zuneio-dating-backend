@@ -11,11 +11,16 @@ import { localVision } from '../local/localVision.js';
  * - no_face_visible: no face found.
  * - face_too_small: the largest face is under 8% of the photo's height (a crowd, a far-off figure).
  *
+ * - not_the_member: the owner has a verified face template (`owner`) and no face in the photo matches
+ *   it (descriptor distance <= OWNER_MATCH). So once a member is verified, every profile photo must
+ *   show them.
+ *
  * Chat photos pass requireFace: false: a photo of food or a place is fine to send. Only a clear breach
  * (Porn or Hentai >= 0.85) is refused; anything else borderline is delivered blurred ('review').
  * Errors throw; callers then send the image to a person (never approve unchecked).
  */
 const FACE_MIN_HEIGHT = 0.08;
+const OWNER_MATCH = 0.5;
 
 /** { decision, reason } for the content scores and face result (exported for tests). */
 export function decide(s, faces = null) {
@@ -32,15 +37,24 @@ export function decide(s, faces = null) {
 
 export const localModeration = {
   name: 'local',
-  async checkImage(buffer, { requireFace = true } = {}) {
+  /** owner: the member's verified face template (Float32Array), when they have one. */
+  async checkImage(buffer, { requireFace = true, owner = null } = {}) {
     const { scores, faces } = await localVision.analyse(buffer, { faces: requireFace });
-    const { decision, reason } = decide(scores, faces);
+    let { decision, reason } = decide(scores, faces);
+    let ownerDistance;
+    if (decision === 'approve' && requireFace && owner) {
+      const found = await localVision.faceDescriptors(buffer);
+      const best = found.reduce((m, f) => Math.min(m, localVision.distance(owner, f.descriptor)), Infinity);
+      ownerDistance = Number.isFinite(best) ? Math.round(best * 1000) / 1000 : null;
+      if (!(best <= OWNER_MATCH)) ({ decision, reason } = { decision: 'reject', reason: 'not_the_member' });
+    }
     return {
       decision,
       reason,
       labels: {
         model: 'face-api-ssd+nsfwjs',
         ...(reason && { reason }),
+        ...(ownerDistance !== undefined && { ownerDistance }),
         ...(faces && { faces: faces.count, faceHeight: faces.largest, faceScore: faces.score }),
         ...scores,
       },
