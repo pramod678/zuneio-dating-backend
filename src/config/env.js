@@ -160,6 +160,9 @@ const schema = z.object({
   // Named grievance contact shown in the app (FR-ACC-05; India IT Rules 2021 rule 3(2)). Required in production.
   GRIEVANCE_OFFICER_NAME: z.string().min(1),
   GRIEVANCE_OFFICER_EMAIL: optional(z.string().email()),
+  // Where members reach the team: shown in the apps (GET /config, help screen) and set as the reply-to
+  // address of every email the API sends, so replies land in the support inbox.
+  SUPPORT_EMAIL: optional(z.string().email()),
 
   // Invite links shared by members: `${INVITE_LINK_BASE}/<code>`. Unset = members share the code only.
   INVITE_LINK_BASE: optional(z.string().url()),

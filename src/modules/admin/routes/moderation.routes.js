@@ -17,6 +17,7 @@ import { notify } from '../../notifications/notifications.service.js';
 import { evidenceContext, OPEN_CASE_STATUSES } from '../../safety/safety.service.js';
 import { decryptBody } from '../../chat/message.codec.js';
 import { issueEnforcement, reviewMedia } from '../enforcement.service.js';
+import { recheckMedia } from '../../media/media.processor.js';
 import { ENFORCEMENT_TYPES, enforcementView, idList } from '../admin.shared.js';
 
 /** Moderation queue, case decisions, reports and photo review. */
@@ -269,7 +270,7 @@ const MEDIA_VIEWS = {
 moderationRouter.get('/moderation/media', requirePermission('moderation.media_review'), async (req, res) => {
   const { skip, limit, view } = parse(pageQuery.extend({ view: z.enum(Object.keys(MEDIA_VIEWS)).default('pending') }), req.query);
   const v = MEDIA_VIEWS[view];
-  const [{ rows, meta }, pending, autoApproved, settings] = await Promise.all([
+  const [{ rows, meta }, pending, autoApproved, settings, checkFailed] = await Promise.all([
     paginate(prisma.tbl_profile_media, {
       where: { ...v.where, is_deleted: false },
       include: { user: { include: { profile: { select: { display_name: true, date_of_birth: true } } } } },
@@ -280,11 +281,12 @@ moderationRouter.get('/moderation/media', requirePermission('moderation.media_re
     prisma.tbl_profile_media.count({ where: { ...MEDIA_VIEWS.pending.where, is_deleted: false } }),
     prisma.tbl_profile_media.count({ where: { ...MEDIA_VIEWS.auto_approved.where, is_deleted: false } }),
     getSettings(),
+    prisma.tbl_profile_media.count({ where: { moderation_status: 'pending_review', is_deleted: false, auto_check_result: { contains: '"error"' } } }),
   ]);
   ok(res, {
     ...meta,
     view,
-    counts: { pending, autoApproved },
+    counts: { pending, autoApproved, checkFailed },
     autoApprove: { mode: Number(settings['media.auto_approve_mode'] ?? 1), contentCheck: env.MODERATION_PROVIDER },
     items: rows.map((m) => ({
       autoCheck: parseAutoCheck(m.auto_check_result),
@@ -296,6 +298,35 @@ moderationRouter.get('/moderation/media', requirePermission('moderation.media_re
       uploadedAt: m.created_date,
     })),
   });
+});
+
+/**
+ * Re-runs the content check for photos waiting because it failed (e.g. Cloud Vision had no billing).
+ * Up to 50 per call, oldest first; returns how many were approved, rejected or still waiting.
+ */
+moderationRouter.post('/moderation/media/recheck', requirePermission('moderation.media_review'), async (req, res) => {
+  if (env.MODERATION_PROVIDER === 'manual') throw conflict('MEDIA_NO_CONTENT_CHECK', 'No content check is configured on this server (MODERATION_PROVIDER=manual)');
+  const rows = await prisma.tbl_profile_media.findMany({
+    where: { moderation_status: 'pending_review', is_deleted: false, auto_check_result: { contains: '"error"' } },
+    select: { media_id: true },
+    orderBy: { media_id: 'asc' },
+    take: 50,
+  });
+  const result = { checked: 0, approved: 0, rejected: 0, waiting: 0, error: null };
+  for (const { media_id } of rows) {
+    const r = await recheckMedia(media_id);
+    if (!r) continue;
+    result.checked += 1;
+    if (r.status === 'approved') result.approved += 1;
+    else if (r.status === 'rejected') result.rejected += 1;
+    else result.waiting += 1;
+    if (r.error) {
+      result.error = r.error; // the check is still failing: stop rather than hammer the API
+      break;
+    }
+  }
+  await audit({ actorType: 'admin', actorId: req.admin.admin_id, action: 'media.recheck_run', objectType: 'media', metadata: result, req });
+  ok(res, result);
 });
 
 moderationRouter.post('/moderation/media/:id/decision', requirePermission('moderation.media_review'), async (req, res) => {

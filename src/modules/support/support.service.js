@@ -27,7 +27,8 @@ export const OPEN_TICKET_STATUSES = ['open', 'in_progress', 'waiting_on_member']
 export function supportMeta() {
   return {
     categories: Object.entries(TICKET_CATEGORIES).map(([key, c]) => ({ key, label: c.label, hint: c.hint ?? null })),
-    grievanceOfficer: { name: env.GRIEVANCE_OFFICER_NAME, email: env.GRIEVANCE_OFFICER_EMAIL ?? null },
+    grievanceOfficer: { name: env.GRIEVANCE_OFFICER_NAME, email: env.GRIEVANCE_OFFICER_EMAIL ?? env.SUPPORT_EMAIL ?? null },
+    supportEmail: env.SUPPORT_EMAIL ?? null,
   };
 }
 

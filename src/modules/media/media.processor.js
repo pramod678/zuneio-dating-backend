@@ -103,6 +103,36 @@ async function autoDecision(check) {
 const autoCheck = (check, outcome) =>
   JSON.stringify({ provider: moderationProvider.name ?? 'unknown', check: check.decision, outcome, labels: check.labels ?? {}, at: new Date().toISOString() }).slice(0, 2000);
 
+/**
+ * Runs the content check again on a photo waiting for review because the check failed (Vision was
+ * off, unbilled or unreachable). A clean result applies media.auto_approve_mode; a clear breach
+ * rejects it (kept for appeal, as a staff rejection is); otherwise it stays for staff.
+ * Returns the new status, or null when the photo is not eligible.
+ */
+export async function recheckMedia(mediaId) {
+  const media = await prisma.tbl_profile_media.findUnique({ where: { media_id: mediaId } });
+  if (!media || media.is_deleted || media.moderation_status !== 'pending_review' || !media.public_key) return null;
+  let check;
+  try {
+    check = await moderationProvider.checkImage(await storage.read(media.public_key));
+  } catch (err) {
+    check = { decision: 'review', labels: { error: String(err.message ?? err).slice(0, 200) } };
+  }
+  const status = check.decision === 'reject' ? 'rejected' : await autoDecision(check);
+  const { count } = await prisma.tbl_profile_media.updateMany({
+    where: { media_id: mediaId, moderation_status: 'pending_review' },
+    data: { moderation_status: status, auto_check_result: autoCheck(check, status), ...(status === 'rejected' && { rejection_reason: 'content_policy' }) },
+  });
+  if (!count) return null; // a person decided meanwhile
+  if (status !== 'pending_review') {
+    await recomputeEligibility(media.user_id);
+    if (status === 'rejected') {
+      await notify(media.user_id, { category: 'account', title: 'Photo not approved', body: 'One of your photos could not be used. Open your profile to see why.', deepLink: 'zuneio://profile/photos' });
+    }
+  }
+  return { status, error: check.labels?.error ?? null };
+}
+
 /** Photos still "processing" this long after their last change are retried by the sweep. */
 const STUCK_AFTER_MS = 2 * 60 * 1000;
 

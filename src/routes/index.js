@@ -78,6 +78,7 @@ apiRouter.get('/config', async (req, res) => {
     },
     realtimePath: '/realtime',
     grievanceOfficer: supportMeta().grievanceOfficer,
+    supportEmail: supportMeta().supportEmail,
     features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), calls: callsAvailable(s), gifs: await gifsAvailable(), razorpay: razorpayInAppPlatforms },
   });
 });

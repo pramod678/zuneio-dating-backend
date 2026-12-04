@@ -17,7 +17,8 @@ const mailer = () =>
 export const smtpEmail = {
   /** send({ to, subject, text, html? }) -> Promise<void> */
   async send({ to, subject, text, html }) {
-    await mailer().sendMail({ from: env.MAIL_FROM, to, subject, text, html });
+    // Replies go to the support inbox, whichever account sends.
+    await mailer().sendMail({ from: env.MAIL_FROM, to, subject, text, html, ...(env.SUPPORT_EMAIL && { replyTo: env.SUPPORT_EMAIL }) });
   },
 };
 
