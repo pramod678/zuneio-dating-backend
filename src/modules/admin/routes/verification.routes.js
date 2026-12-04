@@ -7,7 +7,7 @@ import { notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { storage } from '../../../providers/index.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
-import { decide, FACE_SCAN, POSES, REJECTION_REASONS, revokeBadge } from '../../verification/verification.service.js';
+import { decide, FACE_SCAN, POSES, REJECTION_REASONS, requireReverification, revokeBadge } from '../../verification/verification.service.js';
 
 /**
  * Verification queue (SRS §4): the selfie next to the member's approved photos and the pose asked
@@ -94,6 +94,11 @@ verificationAdminRouter.post('/verification/cases/:id/decision', canReview, asyn
   const b = parse(z.object({ decision: z.enum(['approve', 'reject']), reason: z.string().optional() }), req.body);
   await decide(req.admin, id, b, req);
   ok(res, { decided: true });
+});
+
+/** "Ask everyone to verify again": removes every badge and asks each member to take the face scan. */
+verificationAdminRouter.post('/verification/reverify-all', canReview, requirePermission('config.manage'), async (req, res) => {
+  ok(res, await requireReverification(req.admin, req));
 });
 
 verificationAdminRouter.post('/verification/members/:userId/revoke', canReview, async (req, res) => {

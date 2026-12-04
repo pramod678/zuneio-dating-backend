@@ -341,6 +341,46 @@ export async function revokeBadge(admin, userId, reason, req) {
 }
 
 /**
+ * Staff action "Ask everyone to verify again" (e.g. after the face scan replaced the pose selfie): every
+ * badge is removed (its case marked revoked, reason reverify), unfinished and waiting cases are closed and
+ * their selfies deleted, and each affected member is asked to take the face scan. With the face scan
+ * mandatory they are hidden from Discover until they do. Returns the counts; one audit entry.
+ */
+export async function requireReverification(admin, req) {
+  const now = new Date();
+  const verified = await prisma.tbl_user_master.findMany({ where: { photo_verified_at: { not: null }, is_deleted: false }, select: { user_id: true } });
+  const open = await prisma.tbl_user_verification.findMany({ where: { status: { in: ['pending', 'awaiting_selfie'] } } });
+
+  for (const { user_id } of verified) {
+    await prisma.$transaction(async (tx) => {
+      await tx.tbl_user_master.update({ where: { user_id }, data: { photo_verified_at: null } });
+      const last = await tx.tbl_user_verification.findFirst({ where: { user_id, status: 'approved' }, orderBy: { verification_id: 'desc' } });
+      if (last) await tx.tbl_user_verification.update({ where: { verification_id: last.verification_id }, data: { status: 'revoked', decision_reason: 'reverify' } });
+    });
+  }
+  for (const row of open) {
+    const { count } = await prisma.tbl_user_verification.updateMany({
+      where: { verification_id: row.verification_id, status: row.status },
+      data: { status: 'expired', selfie_key: null, evidence_deleted_at: now },
+    });
+    if (count) await removeEvidence(row);
+  }
+
+  const members = new Set([...verified.map((u) => u.user_id), ...open.map((r) => r.user_id)].map(String));
+  for (const id of members) {
+    await notify(BigInt(id), {
+      category: 'account',
+      title: 'Please verify again',
+      body: 'We’ve upgraded photo verification. Take the quick face scan to get your Photo verified badge back.',
+      deepLink: 'zuneio://verification',
+    }).catch((err) => logger.error({ err, userId: id }, 'could not send the verify-again notice'));
+  }
+  const result = { badgesRemoved: verified.length, casesClosed: open.length, membersNotified: members.size };
+  await audit({ actorType: 'admin', actorId: admin.admin_id, action: 'verification.reverify_all', objectType: 'verification', metadata: result, req });
+  return result;
+}
+
+/**
  * Scheduled: ends attempts nobody finished, deletes any selfie that outlived its decision and, with
  * the automatic check, decides submitted selfies it has not decided yet (photos were still processing,
  * or the check failed).

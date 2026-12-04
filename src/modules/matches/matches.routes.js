@@ -8,7 +8,7 @@ import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { publicProfile, PUBLIC_PROFILE_INCLUDE, photoUrl } from '../profiles/profile.serializer.js';
 import { ageFromDob } from '../profiles/profile.helpers.js';
-import { isBlockedEitherWay, visibleUserWhere } from '../discovery/discovery.service.js';
+import { isBlockedEitherWay, scanRequired, visibleUserWhere } from '../discovery/discovery.service.js';
 import { announceClosed } from '../chat/chat.events.js';
 
 export const matchesRouter = Router();
@@ -91,7 +91,7 @@ usersRouter.get('/:id/profile', async (req, res) => {
 
   const [low, high] = me < id ? [me, id] : [id, me];
   const match = await prisma.tbl_match_master.findUnique({ where: { user_low_id_user_high_id: { user_low_id: low, user_high_id: high } } });
-  const where = match?.status === 'active' ? { user_id: id, is_deleted: false, banned_at: null } : { user_id: id, ...visibleUserWhere() };
+  const where = match?.status === 'active' ? { user_id: id, is_deleted: false, banned_at: null } : { user_id: id, ...visibleUserWhere(new Date(), { scanRequired: scanRequired(s) }) };
   const user = await prisma.tbl_user_master.findFirst({ where, include: PUBLIC_PROFILE_INCLUDE });
   if (!user) throw notFound();
 

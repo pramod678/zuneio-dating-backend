@@ -19,9 +19,12 @@ export const idParam = z
   .union([z.string().regex(/^\d{1,19}$/), z.number().int().positive()])
   .transform((v) => BigInt(v));
 
+/** Default page size for every paginated list (cursor and skip/limit) when the client sends no limit. */
+export const DEFAULT_PAGE_SIZE = 10;
+
 export const cursorQuery = z.object({
   cursor: z.string().regex(/^\d{1,19}$/).optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  limit: z.coerce.number().int().min(1).max(100).default(DEFAULT_PAGE_SIZE),
 });
 
 /** Cursor pagination over a descending BigInt id column. */
@@ -31,10 +34,10 @@ export function pageOf(rows, limit, idOf) {
   return { items, nextCursor: hasMore ? idOf(items[items.length - 1]).toString() : null };
 }
 
-/** Server-side pagination for admin lists: ?skip=0&limit=25 (limit at most 100). */
+/** Server-side pagination for admin lists: ?skip=0&limit=10 (limit at most 100). */
 export const pageQuery = z.object({
   skip: z.coerce.number().int().min(0).max(10_000_000).default(0),
-  limit: z.coerce.number().int().min(1).max(100).default(25),
+  limit: z.coerce.number().int().min(1).max(100).default(DEFAULT_PAGE_SIZE),
 });
 
 /** The response fields for a skip/limit window over `total` rows. */

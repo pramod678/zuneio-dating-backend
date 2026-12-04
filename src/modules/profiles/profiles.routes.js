@@ -251,11 +251,12 @@ meRouter.put('/location', async (req, res) => {
 meRouter.post('/onboarding/complete', async (req, res) => {
   const c = await completenessOf(req.user.user_id);
   const blocking = [...c.blocking];
-  // verification.onboarding_mode 2: new members send a selfie (in review is enough) before finishing.
+  // verification.onboarding_mode 2: new members complete the face scan before finishing (approved, or still
+  // being checked; a rejected scan has to be retaken).
   // Only onboarding checks this; existing members' discovery is not affected when the setting changes.
   if (req.user.account_status === 'onboarding' && (await getSettings())['verification.onboarding_mode'] === 2 && !c.user.photo_verified_at) {
     const sent = await prisma.tbl_user_verification.count({ where: { user_id: req.user.user_id, status: { in: ['pending', 'approved'] } } });
-    if (!sent) blocking.push({ key: 'verification', label: 'Take a verification selfie' });
+    if (!sent) blocking.push({ key: 'verification', label: 'Complete the face scan' });
   }
   if (blocking.length) throw badRequest('PROFILE_INCOMPLETE', 'A few things are still needed', blocking);
   if (req.user.account_status === 'onboarding') {

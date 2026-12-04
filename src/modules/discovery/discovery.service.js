@@ -25,10 +25,17 @@ const SAME_INTENT_REASON = {
   friendship: 'You’re both looking for friendship',
 };
 
-/** Visible-now filter shared by feed and actions: eligible and not under time-bound enforcement. */
-export function visibleUserWhere(now = new Date()) {
+/** True when the admin made the face scan mandatory (verification.onboarding_mode 2). */
+export const scanRequired = (s) => s['verification.onboarding_mode'] === 2;
+
+/**
+ * Visible-now filter shared by feed and actions: eligible and not under time-bound enforcement. With
+ * [scanRequired] (face scan mandatory) only photo-verified members are shown.
+ */
+export function visibleUserWhere(now = new Date(), { scanRequired: verifiedOnly = false } = {}) {
   return {
     discovery_eligible: true,
+    ...(verifiedOnly && { photo_verified_at: { not: null } }),
     is_deleted: false,
     banned_at: null,
     AND: [
@@ -81,13 +88,13 @@ async function loadViewer(userId) {
  * cells, and accepted by both members' age, gender and intent preferences (FR-DISC-01). The exact
  * distance check (cellDistanceKm) and exclusions such as blocks and earlier actions are the caller's.
  */
-export function candidateWhere(viewer, now = new Date(), { gated = false } = {}) {
+export function candidateWhere(viewer, now = new Date(), { gated = false, scanRequired: verifiedOnly = false } = {}) {
   const pref = viewer.preference;
   const viewerAge = ageFromDob(viewer.profile.date_of_birth, now);
   const { earliest, latest } = dobRangeForAges(pref.age_min, pref.age_max, now);
   const prefixes = coveringPrefixes(viewer.location_cell.geohash, pref.distance_km);
   return {
-    ...visibleUserWhere(now),
+    ...visibleUserWhere(now, { scanRequired: verifiedOnly }),
     // City launch gating (FR-GRO-01): only members in open cities or with an invite.
     // Incognito members (Gold) appear only to people they liked; gating adds open cities (FR-GRO-01).
     AND: [...visibleUserWhere(now).AND, notHiddenByIncognito(viewer.user_id, now), ...(gated ? [accessWhere()] : [])],
@@ -201,6 +208,8 @@ export async function getFeed(userId) {
   const access = await accessFor(userId);
   if (!access.allowed) return { state: access.reason, items: [], waitlist: await waitlistView(userId, access) };
   if (!viewer.discovery_eligible) return { state: 'awaiting_photo_review', items: [] };
+  // Face scan mandatory: an unverified member neither sees nor is seen until they complete it.
+  if (scanRequired(s) && !viewer.photo_verified_at) return { state: 'verification_required', items: [] };
 
   // FR-DISC-15: per-user profile-fetch limit to resist scraping.
   await consume(`disc:feed:${userId}`, s['discovery.profile_fetch_per_hour'], 3600, 'DISC_RATE_LIMITED', 'Take a short break and try again soon');
@@ -230,7 +239,7 @@ export async function getFeed(userId) {
   passes.forEach((p) => exclude.add(p.target_user_id));
   matches.forEach((m) => exclude.add(m.user_low_id === userId ? m.user_high_id : m.user_low_id));
 
-  const base = candidateWhere(viewer, now, { gated: access.gated });
+  const base = candidateWhere(viewer, now, { gated: access.gated, scanRequired: scanRequired(s) });
   const candidates = await prisma.tbl_user_master.findMany({
     where: { ...base, AND: [...base.AND, ...(filtered ? filtersWhere(filters, now) : [])], user_id: { notIn: [...exclude] } },
     include: {
@@ -340,11 +349,12 @@ export async function act(viewerId, targetId, action, extra = {}) {
 
   const viewer = await prisma.tbl_user_master.findUnique({ where: { user_id: viewerId } });
   if (!viewer.discovery_eligible) throw forbidden('DISC_NOT_ELIGIBLE', 'Your profile needs an approved photo before you can like people');
+  if (scanRequired(s) && !viewer.photo_verified_at) throw forbidden('VERIFY_REQUIRED', 'Complete the face scan to like people');
   await requireAccess(viewerId);
 
   await consume(`disc:burst:${viewerId}`, s['likes.burst_per_minute'], 60, 'DISC_RATE_LIMITED', 'Slow down a little');
 
-  const target = await prisma.tbl_user_master.findFirst({ where: { user_id: targetId, ...visibleUserWhere() } });
+  const target = await prisma.tbl_user_master.findFirst({ where: { user_id: targetId, ...visibleUserWhere(new Date(), { scanRequired: scanRequired(s) }) } });
   if (!target || (await isBlockedEitherWay(viewerId, targetId))) throw notFound();
 
   if (action === 'pass') {
@@ -448,7 +458,7 @@ export async function likesReceivedTeasers(userId) {
   const matched = await prisma.tbl_match_master.findMany({ where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] }, select: { user_low_id: true, user_high_id: true } });
   const excluded = [...blocked, ...matched.map((m) => (m.user_low_id === userId ? m.user_high_id : m.user_low_id))];
   const likes = await prisma.tbl_user_like.findMany({
-    where: { target_user_id: userId, actor_user_id: { notIn: excluded }, actor: visibleUserWhere() },
+    where: { target_user_id: userId, actor_user_id: { notIn: excluded }, actor: visibleUserWhere(new Date(), { scanRequired: scanRequired(await getSettings()) }) },
     // Notes first: they are what's worth seeing.
     orderBy: [{ created_date: 'desc' }],
     take: 30,
@@ -474,7 +484,7 @@ export async function likesReceivedList(userId) {
   const matched = await prisma.tbl_match_master.findMany({ where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] }, select: { user_low_id: true, user_high_id: true } });
   const excluded = [...blocked, ...matched.map((m) => (m.user_low_id === userId ? m.user_high_id : m.user_low_id))];
   const likes = await prisma.tbl_user_like.findMany({
-    where: { target_user_id: userId, actor_user_id: { notIn: excluded }, actor: visibleUserWhere() },
+    where: { target_user_id: userId, actor_user_id: { notIn: excluded }, actor: visibleUserWhere(new Date(), { scanRequired: scanRequired(await getSettings()) }) },
     orderBy: { created_date: 'desc' },
     take: 100,
   });
@@ -500,7 +510,10 @@ export async function rewindLastPass(userId) {
   const last = await prisma.tbl_user_pass_history.findFirst({ where: { actor_user_id: userId, created_date: { gte: new Date(Date.now() - 86_400_000) } }, orderBy: { created_date: 'desc' } });
   if (!last) throw notFound('DISC_NOTHING_TO_REWIND', 'There’s nobody to bring back');
   await prisma.tbl_user_pass_history.delete({ where: { pass_id: last.pass_id } });
-  const u = await prisma.tbl_user_master.findFirst({ where: { user_id: last.target_user_id, ...visibleUserWhere() }, include: PUBLIC_PROFILE_INCLUDE });
+  const u = await prisma.tbl_user_master.findFirst({
+    where: { user_id: last.target_user_id, ...visibleUserWhere(new Date(), { scanRequired: scanRequired(await getSettings()) }) },
+    include: PUBLIC_PROFILE_INCLUDE,
+  });
   if (!u || (await isBlockedEitherWay(userId, last.target_user_id))) throw notFound('DISC_NOTHING_TO_REWIND', 'There’s nobody to bring back');
   return publicProfile(u, { distanceBand: null });
 }
