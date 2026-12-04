@@ -17,6 +17,16 @@ export const verificationAdminRouter = Router();
 const canReview = requirePermission('verification.review');
 const SELFIE_TTL = 300;
 
+/** What the automatic face match found (VERIFICATION_PROVIDER=local keeps it in provider_ref as JSON). */
+function autoCheckOf(v) {
+  if (v.provider !== 'local' || !v.provider_ref) return null;
+  try {
+    return JSON.parse(v.provider_ref);
+  } catch {
+    return null;
+  }
+}
+
 function caseSummary(v) {
   return {
     verificationId: v.verification_id.toString(),
@@ -25,6 +35,7 @@ function caseSummary(v) {
     status: v.status,
     pose: POSES.find((p) => p.code === v.pose_code) ?? { code: v.pose_code, label: v.pose_code },
     provider: v.provider,
+    autoCheck: autoCheckOf(v),
     submittedAt: v.submitted_at,
     decidedAt: v.decided_at,
     decidedBy: v.reviewer?.full_name ?? null,

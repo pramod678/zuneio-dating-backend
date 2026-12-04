@@ -2,7 +2,7 @@ import { mediaSweep, processMedia } from '../modules/media/media.processor.js';
 import { deliverPush } from '../modules/notifications/notifications.service.js';
 import { buildExport, sweepAccounts } from '../modules/account/account.service.js';
 import { growthSweep, notifyCityOpened } from '../modules/growth/growth.service.js';
-import { verificationSweep } from '../modules/verification/verification.service.js';
+import { autoCheckVerification, verificationSweep } from '../modules/verification/verification.service.js';
 import { reconcileSubscriptions } from '../modules/billing/billing.service.js';
 import { datesSweep } from '../modules/chat/chat.dates.js';
 import { campaignSweep, runCampaign } from '../modules/notifications/campaigns.service.js';
@@ -19,6 +19,8 @@ export const handlers = {
   'growth.city_opened': ({ cityId }) => notifyCityOpened(BigInt(cityId)),
   'growth.sweep': () => growthSweep(),
   'verification.sweep': () => verificationSweep(),
+  // VERIFICATION_PROVIDER=local: face match of a submitted selfie against the approved profile photos.
+  'verification.autocheck': ({ verificationId }) => autoCheckVerification(BigInt(verificationId)),
   'billing.reconcile': () => reconcileSubscriptions(),
   // Scheduled: "your date starts in about an hour" reminders.
   'dates.sweep': () => datesSweep(),

@@ -8,6 +8,7 @@ import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { storage, verificationProvider } from '../../providers/index.js';
 import { notify } from '../notifications/notifications.service.js';
+import { enqueue } from '../../jobs/queue.js';
 import { ALLOWED_MIME } from '../media/media.routes.js';
 
 /**
@@ -138,6 +139,7 @@ export async function submitSelfie(user, verificationId, req) {
     data: { status: 'pending', selfie_key: processedKey, submitted_at: new Date(), provider_ref: sent.providerRef ?? null },
   });
   await audit({ actorType: 'user', actorId: user.user_id, action: 'verification.submitted', objectType: 'verification', objectId: row.verification_id, req });
+  if (verificationProvider.compare) await enqueue('verification.autocheck', { verificationId: row.verification_id.toString() }, { jobId: `verify-${row.verification_id}` });
   const fresh = await prisma.tbl_user_master.findUnique({ where: { user_id: user.user_id } });
   return verificationView(fresh, updated);
 }
@@ -145,17 +147,70 @@ export async function submitSelfie(user, verificationId, req) {
 /** Staff decision. The selfie is deleted straight after; only the outcome and dates are kept. */
 export async function decide(admin, verificationId, { decision, reason }, req) {
   if (decision === 'reject' && !REJECTION_REASONS[reason]) throw badRequest('VERIFY_INVALID_REASON', 'Choose a reason');
+  return applyDecision({ actorType: 'admin', adminId: admin.admin_id }, verificationId, { decision, reason }, req);
+}
+
+/**
+ * Automatic check (VERIFICATION_PROVIDER=local): compares the selfie with the member's approved
+ * profile photos and decides the case as a staff decision would: a clear match is approved, anything
+ * else is rejected with a reason the member sees (they can try again). What the check found is kept in
+ * provider_ref (JSON). If the check itself fails, the case stays pending for staff.
+ */
+export async function autoCheckVerification(verificationId) {
+  if (!verificationProvider.compare) return;
+  const row = await prisma.tbl_user_verification.findUnique({ where: { verification_id: verificationId } });
+  if (!row || row.status !== 'pending' || !row.selfie_key) return;
+  // A member verifying during onboarding may submit before their photos finish processing: wait for
+  // them rather than reject for "no photo to compare". The verification sweep retries the case.
+  const processing = await prisma.tbl_profile_media.count({ where: { user_id: row.user_id, is_deleted: false, moderation_status: 'processing' } });
+  if (processing) return;
+  const media = await prisma.tbl_profile_media.findMany({
+    where: { user_id: row.user_id, is_deleted: false, moderation_status: 'approved', public_key: { not: null } },
+    orderBy: { display_order: 'asc' },
+    take: 6,
+    select: { public_key: true },
+  });
+  let result;
+  try {
+    const photos = [];
+    for (const m of media) photos.push(await storage.read(m.public_key).catch(() => null));
+    result = await verificationProvider.compare(await storage.read(row.selfie_key), photos.filter(Boolean));
+  } catch (err) {
+    logger.warn({ err: err.message, verificationId: String(verificationId) }, 'automatic selfie check failed; left for staff');
+    result = { decision: 'review', reason: 'check_failed', error: String(err.message ?? err).slice(0, 200) };
+  }
+  await prisma.tbl_user_verification.updateMany({
+    where: { verification_id: verificationId, status: 'pending' },
+    data: { provider_ref: JSON.stringify({ ...result, at: new Date().toISOString() }).slice(0, 1000) },
+  });
+  if (result.decision !== 'approve' && result.decision !== 'reject') return;
+  try {
+    await applyDecision({ actorType: 'system' }, verificationId, { decision: result.decision, reason: result.rejectReason ?? 'not_matching_photos' });
+  } catch (err) {
+    if (err.code !== 'VERIFY_ALREADY_DECIDED') throw err; // staff decided meanwhile
+  }
+}
+
+async function applyDecision(actor, verificationId, { decision, reason }, req) {
   const now = new Date();
   const row = await prisma.$transaction(async (tx) => {
     const claimed = await tx.tbl_user_verification.updateMany({
       where: { verification_id: verificationId, status: 'pending' },
-      data: { status: decision === 'approve' ? 'approved' : 'rejected', decided_at: now, decided_by: admin.admin_id, decision_reason: decision === 'reject' ? reason : null },
+      data: { status: decision === 'approve' ? 'approved' : 'rejected', decided_at: now, decided_by: actor.adminId ?? null, decision_reason: decision === 'reject' ? reason : null },
     });
     if (!claimed.count) throw conflict('VERIFY_ALREADY_DECIDED', 'This case has already been decided');
     const r = await tx.tbl_user_verification.findUnique({ where: { verification_id: verificationId } });
     if (decision === 'approve') await tx.tbl_user_master.update({ where: { user_id: r.user_id }, data: { photo_verified_at: now } });
     await audit(
-      { actorType: 'admin', actorId: admin.admin_id, action: `verification.${decision === 'approve' ? 'approved' : 'rejected'}`, objectType: 'verification', objectId: verificationId, metadata: { userId: r.user_id.toString(), reason: reason ?? null }, req },
+      {
+        actorType: actor.actorType,
+        actorId: actor.adminId ?? null,
+        action: `verification.${decision === 'approve' ? 'approved' : 'rejected'}`,
+        objectType: 'verification',
+        objectId: verificationId,
+        metadata: { userId: r.user_id.toString(), reason: reason ?? null, ...(actor.actorType === 'system' && { automatic: true }) },
+        req,
+      },
       tx,
     );
     return r;
@@ -185,8 +240,23 @@ export async function revokeBadge(admin, userId, reason, req) {
   await notify(userId, { category: 'account', title: 'Photo verification removed', body: 'Your Photo verified badge was removed. You can verify again.', deepLink: 'zuneio://verification' });
 }
 
-/** Scheduled: ends attempts nobody finished and deletes any selfie that outlived its decision. */
+/**
+ * Scheduled: ends attempts nobody finished, deletes any selfie that outlived its decision and, with
+ * the automatic check, decides submitted selfies it has not decided yet (photos were still processing,
+ * or the check failed).
+ */
 export async function verificationSweep(now = new Date()) {
+  if (verificationProvider.compare) {
+    const waiting = await prisma.tbl_user_verification.findMany({
+      where: { status: 'pending', provider: verificationProvider.name, submitted_at: { lt: new Date(now.getTime() - 60_000) } },
+      select: { verification_id: true },
+      orderBy: { verification_id: 'asc' },
+      take: 50,
+    });
+    for (const { verification_id } of waiting) {
+      await autoCheckVerification(verification_id).catch((err) => logger.error({ err, verificationId: String(verification_id) }, 'automatic selfie check failed'));
+    }
+  }
   const stale = await prisma.tbl_user_verification.findMany({
     where: { OR: [{ status: 'awaiting_selfie', challenge_expires_at: { lt: now } }, { status: { in: ['approved', 'rejected', 'expired', 'revoked'] }, selfie_key: { not: null } }] },
     take: 500,

@@ -301,7 +301,7 @@ moderationRouter.get('/moderation/media', requirePermission('moderation.media_re
 });
 
 /**
- * Re-runs the content check for photos waiting because it failed (e.g. Cloud Vision had no billing).
+ * Re-runs the content check for photos waiting because it failed (e.g. a model failed to load).
  * Up to 50 per call, oldest first; returns how many were approved, rejected or still waiting.
  */
 moderationRouter.post('/moderation/media/recheck', requirePermission('moderation.media_review'), async (req, res) => {

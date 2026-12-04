@@ -115,12 +115,15 @@ const schema = z.object({
   STORAGE_MAX_READ_BYTES: z.coerce.number().int().min(1_000_000).default(25_000_000),
   // Push: fcm when FIREBASE_SERVICE_ACCOUNT is set, otherwise console (logged only). Set to force one.
   PUSH_PROVIDER: z.enum(['console', 'fcm']).optional(),
-  // Automated photo check before a photo goes live. manual = none (every photo waits for staff, unless the
-  // runtime setting media.auto_approve_mode is 2); vision = Google Cloud Vision SafeSearch with the
-  // FIREBASE_SERVICE_ACCOUNT key (enable the Cloud Vision API in that Google Cloud project).
-  MODERATION_PROVIDER: z.enum(['manual', 'vision', 'rekognition']).default('manual'),
-  // manual = staff review queue. A vendor (liveness / face match) needs an adapter (D-03).
-  VERIFICATION_PROVIDER: z.enum(['manual', 'vendor']).default('manual'),
+  // Automated photo check before a photo goes live. local (default) = self-hosted face detection and
+  // content classifier in this process (free, no key, no external call); manual = none (every photo waits
+  // for staff, unless the runtime setting media.auto_approve_mode is 2). Paid cloud checks were removed:
+  // an old MODERATION_PROVIDER=vision setting is read as local, so a server still configured that way
+  // keeps working.
+  MODERATION_PROVIDER: z.preprocess((v) => (v === 'vision' ? 'local' : v), z.enum(['manual', 'local']).default('local')),
+  // local (default) = self-hosted face match of the selfie against the approved profile photos: a clear
+  // match is approved, anything else goes to staff. manual = staff review every selfie.
+  VERIFICATION_PROVIDER: z.enum(['manual', 'local']).default('local'),
   // Purchase validation (FR-MON-02). dev = signed test tokens, refused in production; stores = Google Play + App Store.
   // none = no store purchases (e.g. Razorpay only).
   BILLING_PROVIDER: z.enum(['dev', 'stores', 'none']).default('dev'),
@@ -210,16 +213,13 @@ const parsed = schema
     if (e.PUSH_PROVIDER === 'fcm' && !firebaseKey) {
       ctx.addIssue({ code: 'custom', path: ['FIREBASE_SERVICE_ACCOUNT'], message: 'required when PUSH_PROVIDER=fcm' });
     }
-    if (e.MODERATION_PROVIDER === 'vision' && !firebaseKey) {
-      ctx.addIssue({ code: 'custom', path: ['FIREBASE_SERVICE_ACCOUNT'], message: 'required when MODERATION_PROVIDER=vision (the Google key that calls Cloud Vision)' });
-    }
-    if (firebaseKey && (e.PUSH_PROVIDER !== 'console' || e.MODERATION_PROVIDER === 'vision')) {
+    if (firebaseKey && e.PUSH_PROVIDER !== 'console') {
       try {
         firebaseServiceAccount = parseServiceAccount(firebaseKey);
       } catch (err) {
         const key = e.FIREBASE_SERVICE_ACCOUNT ? 'FIREBASE_SERVICE_ACCOUNT' : 'FCM_SERVICE_ACCOUNT_FILE';
         // Locally a missing or broken key only switches push off; production must not start without it.
-        if (e.NODE_ENV === 'production' || e.PUSH_PROVIDER === 'fcm' || e.MODERATION_PROVIDER === 'vision') ctx.addIssue({ code: 'custom', path: [key], message: err.message });
+        if (e.NODE_ENV === 'production' || e.PUSH_PROVIDER === 'fcm') ctx.addIssue({ code: 'custom', path: [key], message: err.message });
         else console.warn(`${key} ${err.message}: push notifications are only logged until it is fixed.`);
       }
     }
@@ -279,7 +279,6 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 env.PUSH_PROVIDER ??= firebaseServiceAccount ? 'fcm' : 'console';
-// The key may have been read for Cloud Vision alone; push stays as configured.
 /** The parsed Firebase key when push goes through FCM (see FIREBASE_SERVICE_ACCOUNT). */
 export { firebaseServiceAccount };
 export const isProd = env.NODE_ENV === 'production';

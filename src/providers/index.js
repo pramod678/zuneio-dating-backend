@@ -10,7 +10,7 @@
  *   storage.createDownloadUrl(key, ttlSeconds, { contentType?, fileName? }) -> string
  *   storage.createPublicUrl(key) -> string (bucket's public domain when set; only media/ and masters/ keys)
  *   push.send({ userId, tokens, title, body, data })    -> Promise<void>
- *   moderation.checkImage(buffer)                       -> { decision: 'approve'|'review'|'reject', labels }
+ *   moderation.checkImage(buffer, { requireFace? })     -> { decision: 'approve'|'review'|'reject', labels }
  *   errorReporter.capture(err, context)                 -> void (never throws)
  *   billing.verify / subscriptionState / parseNotification / refund (see billing/devBilling.js); the
  *     `platform` picks the adapter: razorpay → billing/razorpayBilling.js, the stores → BILLING_PROVIDER
@@ -31,8 +31,9 @@ import { fcmPush } from './push/fcmPush.js';
 import { logReporter } from './errors/logReporter.js';
 import { webhookReporter } from './errors/webhookReporter.js';
 import { manualModeration } from './moderation/manualModeration.js';
-import { visionModeration } from './moderation/visionModeration.js';
+import { localModeration } from './moderation/localModeration.js';
 import { manualVerification } from './verification/manualVerification.js';
+import { localVerification } from './verification/localVerification.js';
 import { devBilling } from './billing/devBilling.js';
 import { razorpayBilling, razorpayOff } from './billing/razorpayBilling.js';
 import { createS3Storage } from './storage/s3Storage.js';
@@ -87,14 +88,8 @@ const STORAGE = {
 };
 export const storage = STORAGE[env.STORAGE_PROVIDER]();
 export const pushProvider = { console: consolePush, fcm: fcmPush }[env.PUSH_PROVIDER] ?? notConfigured('PUSH_PROVIDER', env.PUSH_PROVIDER);
-export const moderationProvider =
-  env.MODERATION_PROVIDER === 'manual'
-    ? manualModeration
-    : env.MODERATION_PROVIDER === 'vision'
-      ? visionModeration
-      : notConfigured('MODERATION_PROVIDER', env.MODERATION_PROVIDER);
-export const verificationProvider =
-  env.VERIFICATION_PROVIDER === 'manual' ? manualVerification : notConfigured('VERIFICATION_PROVIDER', env.VERIFICATION_PROVIDER);
+export const moderationProvider = env.MODERATION_PROVIDER === 'manual' ? manualModeration : localModeration;
+export const verificationProvider = env.VERIFICATION_PROVIDER === 'manual' ? manualVerification : localVerification;
 // `stores` needs the Google Play and App Store adapters and their credentials (not built yet).
 const noStores = {
   name: 'none',

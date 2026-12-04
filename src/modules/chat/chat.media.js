@@ -115,7 +115,7 @@ export async function readyAttachment(meId, conversationId, attachmentId) {
       .resize(1600, 1600, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 85, mozjpeg: true })
       .toBuffer({ resolveWithObject: true });
-    const check = await moderationProvider.checkImage(data);
+    const check = await moderationProvider.checkImage(data, { requireFace: false });
     if (check.decision === 'reject') return reject(att, 'rejected', 'This photo goes against our community guidelines and wasn’t sent.');
     const key = `chat/${conversationId}/${crypto.randomUUID()}.jpg`;
     await storage.write(key, data);
