@@ -65,7 +65,8 @@ export function verificationView(user, latest) {
     submittedAt: latest.submitted_at,
     decidedAt: latest.decided_at,
     reason: latest.status === 'rejected' ? (REJECTION_REASONS[latest.decision_reason] ?? REJECTION_REASONS.other) : null,
-    canStart: !verified && latest.status !== 'pending',
+    // A scan still being checked can be replaced by a new one (it may be stuck or an older attempt).
+    canStart: !verified,
   };
 }
 
@@ -90,10 +91,21 @@ export async function startVerification(user, { mimeType, sizeBytes, method = 'p
   if (!ALLOWED_MIME.includes(mimeType)) throw badRequest('VERIFY_INVALID_FILE', 'Use a JPEG, PNG, WebP or HEIC photo');
   if (sizeBytes > (await getSettings())['verification.max_bytes']) throw badRequest('VERIFY_INVALID_FILE', 'This photo is too large');
   const latest = await latestFor(user.user_id);
-  if (latest?.status === 'pending') throw conflict('VERIFY_IN_REVIEW', 'Your selfie is already being reviewed');
-
   const s = await getSettings();
   await consume(`verify:${user.user_id}`, s['verification.attempts_per_day'], 86_400, 'VERIFY_RATE_LIMITED', 'You’ve tried a few times today. Try again tomorrow.');
+
+  // Scanning again replaces a case still waiting for a decision: it is closed and its scan deleted.
+  // (Decisions only apply to a case that is still pending, so a check finishing late changes nothing.)
+  if (latest?.status === 'pending') {
+    const closed = await prisma.tbl_user_verification.updateMany({
+      where: { verification_id: latest.verification_id, status: 'pending' },
+      data: { status: 'expired', selfie_key: null, evidence_deleted_at: new Date() },
+    });
+    if (closed.count) {
+      await removeEvidence(latest);
+      await audit({ actorType: 'user', actorId: user.user_id, action: 'verification.replaced', objectType: 'verification', objectId: latest.verification_id, req });
+    }
+  }
 
   // A different pose from the last attempt, chosen with a CSPRNG.
   const choices = POSES.filter((p) => p.code !== latest?.pose_code);
