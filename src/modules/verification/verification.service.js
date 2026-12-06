@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import sharp from 'sharp';
 import { prisma } from '../../common/prisma.js';
 import { logger } from '../../common/logger.js';
-import { badRequest, conflict, notFound } from '../../common/errors.js';
-import { consume } from '../../common/rateLimit.js';
+import { badRequest, conflict, notFound, tooMany } from '../../common/errors.js';
+import { consume, peek, release } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { storage, verificationProvider } from '../../providers/index.js';
@@ -92,7 +92,9 @@ export async function startVerification(user, { mimeType, sizeBytes, method = 'p
   if (sizeBytes > (await getSettings())['verification.max_bytes']) throw badRequest('VERIFY_INVALID_FILE', 'This photo is too large');
   const latest = await latestFor(user.user_id);
   const s = await getSettings();
-  await consume(`verify:${user.user_id}`, s['verification.attempts_per_day'], 86_400, 'VERIFY_RATE_LIMITED', 'You’ve tried a few times today. Try again tomorrow.');
+  // Checked here so nobody takes a scan that can't be sent; counted only when a scan is sent (submit).
+  const used = await peek(scanKey(user.user_id));
+  if (used.count >= s['verification.attempts_per_day']) throw scanLimitReached(s['verification.attempts_per_day'], used.ttl);
 
   // Scanning again replaces a case still waiting for a decision: it is closed and its scan deleted.
   // (Decisions only apply to a case that is still pending, so a check finishing late changes nothing.)
@@ -102,6 +104,7 @@ export async function startVerification(user, { mimeType, sizeBytes, method = 'p
       data: { status: 'expired', selfie_key: null, evidence_deleted_at: new Date() },
     });
     if (closed.count) {
+      await release(scanKey(user.user_id)); // its check never finished: that scan doesn't count
       await removeEvidence(latest);
       await audit({ actorType: 'user', actorId: user.user_id, action: 'verification.replaced', objectType: 'verification', objectId: latest.verification_id, req });
     }
@@ -158,6 +161,17 @@ async function expireAwaiting(userId) {
 }
 
 /** Step 2: the selfie is checked, stripped of metadata and queued for review. */
+/**
+ * Face scans a member may send in 24 hours (verification.attempts_per_day). Only sent scans count: one
+ * cancelled on the phone, or lost because the check never finished, does not.
+ */
+const scanKey = (userId) => `verify-scan:${userId}`;
+
+function scanLimitReached(limit, ttl) {
+  const hours = Math.max(1, Math.ceil(ttl / 3600));
+  return tooMany('VERIFY_RATE_LIMITED', `You’ve used today’s ${limit} face scans. You can scan again in ${hours === 1 ? 'about an hour' : `about ${hours} hours`}.`, ttl || 86_400);
+}
+
 export async function submitSelfie(user, verificationId, req) {
   const row = await prisma.tbl_user_verification.findFirst({ where: { verification_id: verificationId, user_id: user.user_id } });
   if (!row) throw notFound();
@@ -196,6 +210,15 @@ export async function submitSelfie(user, verificationId, req) {
       }
     }
   }
+  // The scan is complete and usable: this is when it counts towards the daily limit.
+  const limit = (await getSettings())['verification.attempts_per_day'];
+  try {
+    await consume(scanKey(user.user_id), limit, 86_400, 'VERIFY_RATE_LIMITED');
+  } catch (err) {
+    if (err.status !== 429) throw err;
+    await release(scanKey(user.user_id)); // a refused scan doesn't count either
+    throw scanLimitReached(limit, (await peek(scanKey(user.user_id))).ttl);
+  }
   const processedKey = `${row.selfie_key}.jpg`;
   await storage.write(processedKey, output);
   await storage.remove(row.selfie_key);
@@ -210,7 +233,8 @@ export async function submitSelfie(user, verificationId, req) {
     data: { status: 'pending', selfie_key: processedKey, submitted_at: new Date(), provider_ref: sent.providerRef ?? null },
   });
   await audit({ actorType: 'user', actorId: user.user_id, action: 'verification.submitted', objectType: 'verification', objectId: row.verification_id, req });
-  if (verificationProvider.compare) await enqueue('verification.autocheck', { verificationId: row.verification_id.toString() }, { jobId: `verify-${row.verification_id}` });
+  // The check takes a few seconds: it runs in the background and the app polls for the result.
+  if (verificationProvider.compare) await enqueue('verification.autocheck', { verificationId: row.verification_id.toString() }, { jobId: `verify-${row.verification_id}`, detached: true });
   const fresh = await prisma.tbl_user_master.findUnique({ where: { user_id: user.user_id } });
   return verificationView(fresh, updated);
 }
@@ -400,7 +424,7 @@ export async function requireReverification(admin, req) {
 export async function verificationSweep(now = new Date()) {
   if (verificationProvider.compare) {
     const waiting = await prisma.tbl_user_verification.findMany({
-      where: { status: 'pending', provider: verificationProvider.name, submitted_at: { lt: new Date(now.getTime() - 60_000) } },
+      where: { status: 'pending', provider: verificationProvider.name, submitted_at: { lt: new Date(now.getTime() - 30_000) } },
       select: { verification_id: true },
       orderBy: { verification_id: 'asc' },
       take: 50,

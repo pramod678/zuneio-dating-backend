@@ -8,11 +8,14 @@ import { load } from 'nsfwjs';
  * Open-source models run inside this process on TensorFlow.js (WebAssembly backend): no external API,
  * no key, no per-image cost. Models ship inside the npm packages, so nothing is downloaded at runtime.
  *
- * - Faces: face-api SSD MobileNet v1 (detection), 68-point landmarks (alignment) and the ResNet-34
- *   face recognition model (a 128-number descriptor per face; same person ≈ distance under 0.5).
+ * - Faces: face-api Tiny Face Detector, 68-point landmarks (alignment) and the ResNet-34 face
+ *   recognition model (a 128-number descriptor per face; same person ≈ distance under 0.5).
  * - Content: NSFWJS MobileNetV2 scores Neutral, Drawing, Sexy, Porn and Hentai (they sum to 1).
  *
- * Calls run one at a time: the backend is single-threaded and this bounds memory on the API process.
+ * Memory: chosen to fit beside the API on a 512 MB host (Render free/Starter). The SSD detector and the
+ * larger NSFW model took the process past 512 MB and the host killed it mid-check. This setup adds about
+ * 200 MB and stays flat over many checks. The content model loads only when a photo needs a content check
+ * (a face scan doesn't). Calls run one at a time, which also bounds memory.
  */
 const require = createRequire(import.meta.url);
 const faceapi = require('@vladmandic/face-api/dist/face-api.node-wasm.js');
@@ -20,26 +23,47 @@ const tf = faceapi.tf;
 
 const NSFW_SIZE = 224;
 const FACE_MAX_SIDE = 640; // detection runs on a downscaled copy: faster, same result for a portrait
-const FACE_MIN_CONFIDENCE = 0.5;
+const DETECTOR = { inputSize: 320, scoreThreshold: 0.5 }; // 416 costs ~50 MB more for no gain on portraits
 
-let ready = null;
+// libvips keeps a cache of decoded images (tens of MB) and a thread per core: neither helps here.
+sharp.cache(false);
+sharp.concurrency(1);
+
+let faceReady = null;
+let nsfwReady = null;
 let queue = Promise.resolve();
 
-function init() {
-  ready ??= (async () => {
-    await tf.setBackend('wasm');
-    await tf.ready();
-    tf.enableProdMode();
-    const modelDir = path.join(path.dirname(require.resolve('@vladmandic/face-api/package.json')), 'model');
-    await faceapi.nets.ssdMobilenetv1.loadFromDisk(modelDir);
-    await faceapi.nets.faceLandmark68Net.loadFromDisk(modelDir);
-    await faceapi.nets.faceRecognitionNet.loadFromDisk(modelDir);
-    return { nsfw: await load('MobileNetV2Mid') };
-  })().catch((err) => {
-    ready = null; // let the next call retry the load
+const retryable = (p, reset) =>
+  p.catch((err) => {
+    reset(); // let the next call retry the load
     throw err;
   });
-  return ready;
+
+function initFaces() {
+  faceReady ??= retryable(
+    (async () => {
+      await tf.setBackend('wasm');
+      await tf.ready();
+      tf.enableProdMode();
+      const modelDir = path.join(path.dirname(require.resolve('@vladmandic/face-api/package.json')), 'model');
+      await faceapi.nets.tinyFaceDetector.loadFromDisk(modelDir);
+      await faceapi.nets.faceLandmark68Net.loadFromDisk(modelDir);
+      await faceapi.nets.faceRecognitionNet.loadFromDisk(modelDir);
+    })(),
+    () => (faceReady = null),
+  );
+  return faceReady;
+}
+
+function initNsfw() {
+  nsfwReady ??= retryable(
+    (async () => {
+      await initFaces(); // same TensorFlow backend
+      return load('MobileNetV2');
+    })(),
+    () => (nsfwReady = null),
+  );
+  return nsfwReady;
 }
 
 /** Runs `fn` after every earlier call has finished. */
@@ -70,10 +94,10 @@ const faceImage = (buffer) =>
  * the outer eye corners, from -1 (turned fully to one side) through 0 (facing the camera) to 1.
  */
 async function faces(buffer, { descriptors = false } = {}) {
-  await init();
+  await initFaces();
   const img = await faceImage(buffer);
   const found = await withTensor(img, (t) => {
-    const q = faceapi.detectAllFaces(t, new faceapi.SsdMobilenetv1Options({ minConfidence: FACE_MIN_CONFIDENCE }));
+    const q = faceapi.detectAllFaces(t, new faceapi.TinyFaceDetectorOptions(DETECTOR));
     return descriptors ? q.withFaceLandmarks().withFaceDescriptors() : q;
   });
   return found
@@ -93,7 +117,7 @@ function yawOf(points) {
 }
 
 async function contentScores(buffer) {
-  const { nsfw } = await init();
+  const nsfw = await initNsfw();
   const img = await sharp(buffer).resize(NSFW_SIZE, NSFW_SIZE, { fit: 'fill' }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const predictions = await withTensor(img, (t) => nsfw.classify(t, 5));
   return Object.fromEntries(predictions.map((p) => [p.className, round(p.probability)]));

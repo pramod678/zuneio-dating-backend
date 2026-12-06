@@ -8,6 +8,7 @@ import { errorReporter, storage } from './providers/index.js';
 import { attachRealtime, closeRealtime } from './realtime/socket.js';
 import { closeQueue, warnIfNoWorker } from './jobs/queue.js';
 import { startWorker } from './jobs/runWorker.js';
+import { startInlineSweeps } from './jobs/inlineSchedule.js';
 import { createApp } from './app.js';
 
 const server = http.createServer(createApp());
@@ -18,6 +19,8 @@ attachRealtime(server);
 
 // Single-service hosting: process background jobs here instead of in a separate worker process.
 const worker = env.RUN_WORKER_IN_API && !env.JOBS_INLINE ? await startWorker() : null;
+// Jobs run inline: no worker, so no scheduler either. Run the recurring sweeps here.
+const stopSweeps = env.JOBS_INLINE ? startInlineSweeps() : null;
 
 server.listen(env.PORT, () => {
   logger.info(`Zuneio API listening on :${env.PORT} (${env.NODE_ENV})`);
@@ -48,6 +51,7 @@ async function shutdown(signal, exitCode = 0) {
   if (env.SHUTDOWN_DRAIN_MS) await new Promise((resolve) => setTimeout(resolve, env.SHUTDOWN_DRAIN_MS));
   await closeRealtime();
   await new Promise((resolve) => server.close(resolve));
+  stopSweeps?.();
   await worker?.close();
   await closeQueue();
   await prisma.$disconnect();

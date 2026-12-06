@@ -18,8 +18,10 @@ import { encodeTemplate, localVision } from '../local/localVision.js';
  * too small, or show someone else) or not_matching_photos (no close match, or no approved photo
  * shows a face). The member can scan again. Errors throw; the case then stays with staff.
  */
-const MATCH_DISTANCE = 0.45;
-const SAME_PERSON = 0.5;
+const MATCH_DISTANCE = 0.5;
+// A turned head changes the descriptor more than a different photo does: 0.5 rejected real members'
+// own turns. 0.6 is face-api's usual same-person line; the straight frame is still matched at 0.5.
+const SAME_PERSON = 0.6;
 const MIN_FACE_HEIGHT = 0.15;
 const TURN = 0.18; // each turned frame's yaw must differ from the straight frame's by this much
 

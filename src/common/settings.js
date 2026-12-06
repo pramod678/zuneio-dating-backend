@@ -156,6 +156,7 @@ export const SETTING_RANGES = {
   'growth.invite_code_max': [4, 100],
   'verification.max_bytes': [100_000, 100_000_000],
   'verification.face_check_enabled': [0, 1],
+  'verification.attempts_per_day': [1, 20],
   'verification.onboarding_mode': [0, 2],
   'verification.min_face_percent': [5, 90],
   'verification.max_face_turn_degrees': [5, 90],

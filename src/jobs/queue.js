@@ -12,9 +12,15 @@ export const queueConnection = () => ({ url: env.REDIS_URL });
 
 /**
  * Enqueue a background job (media processing, notifications, ...).
- * With JOBS_INLINE=true the handler runs in-process, which keeps tests deterministic.
+ * With JOBS_INLINE=true the handler runs in-process, which keeps tests deterministic. `detached` (inline
+ * only) starts it without waiting, for slow jobs a request shouldn't hold up (the face check); the sweeps
+ * retry it if the process stops first.
  */
-export async function enqueue(name, data, opts = {}) {
+export async function enqueue(name, data, { detached, ...opts } = {}) {
+  if (env.JOBS_INLINE && detached && env.NODE_ENV !== 'test') {
+    setImmediate(() => enqueue(name, data, opts));
+    return;
+  }
   if (env.JOBS_INLINE) {
     try {
       await handlers[name](data);

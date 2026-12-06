@@ -52,7 +52,7 @@ export const localModeration = {
       decision,
       reason,
       labels: {
-        model: 'face-api-ssd+nsfwjs',
+        model: 'face-api-tiny+nsfwjs',
         ...(reason && { reason }),
         ...(ownerDistance !== undefined && { ownerDistance }),
         ...(faces && { faces: faces.count, faceHeight: faces.largest, faceScore: faces.score }),
