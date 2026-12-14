@@ -16,6 +16,7 @@ import { requestId } from './middleware/requestId.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { apiRouter } from './routes/index.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
+import { contactPageRouter } from './modules/safety/contactPage.routes.js';
 
 export function createApp() {
   const app = express();
@@ -32,7 +33,8 @@ export function createApp() {
       customProps: (req, res) => ({ requestId: res.locals.requestId }),
       // Method, path and status only: no headers, bodies or query strings in logs.
       serializers: {
-        req: (req) => ({ method: req.method, url: req.url.split('?')[0] }),
+        // The key in a safety contact's link works like a password, so it stays out of the logs.
+        req: (req) => ({ method: req.method, url: req.url.split('?')[0].replace(/^(\/safety-contact\/).+/, '$1[key]') }),
         res: (res) => ({ statusCode: res.statusCode }),
       },
     }),
@@ -82,6 +84,9 @@ export function createApp() {
   );
   app.use(cookieParser());
   app.use(payloadEncryption);
+
+  // A trusted contact's own page, opened from an email (no account).
+  app.use('/safety-contact', contactPageRouter);
 
   app.use('/api/v1', apiRouter);
   app.use('/admin/v1', adminRouter);

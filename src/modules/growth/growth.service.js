@@ -31,9 +31,11 @@ export function cityCenter(c) {
   return { latitude: Math.round(latitude * 1000) / 1000, longitude: Math.round(longitude * 1000) / 1000 };
 }
 
-/** Nearest city whose radius covers the cell, or null. */
-export async function cityForCell(cell) {
-  const cities = await prisma.tbl_city_master.findMany({ where: { is_deleted: false } });
+export const launchCities = () => prisma.tbl_city_master.findMany({ where: { is_deleted: false } });
+
+/** Nearest city whose radius covers the cell, or null. Pass `cities` (launchCities) to place many cells. */
+export async function cityForCell(cell, cities) {
+  cities ??= await launchCities();
   let best = null;
   for (const c of cities) {
     const km = cellDistanceKm(cell, c.center_geohash);

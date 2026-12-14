@@ -14,6 +14,11 @@ import { boostedIds, consumeCredit, creditBalances, entitlementsFor, notHiddenBy
 import { cellDistanceKm, coveringPrefixes, distanceBand } from './geo.js';
 import { filtersActive, filtersOf, filtersWhere } from './filters.js';
 import { carryNotesIntoChat, likedItemView, noteText, prepareLikeNote, resolveLikedItem } from './likeNotes.js';
+import { compatibility, personalityFit } from '../compatibility/compatibility.js';
+import { ifMigrated } from '../../common/ifMigrated.js';
+import { factsOf, traitsOf } from '../compatibility/facts.js';
+import { tasteFor, tasteMatch } from '../compatibility/taste.js';
+import { currentTrip, visitingOf } from '../travel/travel.service.js';
 
 const CANDIDATE_POOL = 300;
 const DAILY_EXPOSURE_CAP = 400;
@@ -193,6 +198,20 @@ export function scoreCandidate(c, ctx) {
   }
 
   if (daysIdle < 1) reasons.push('Active recently');
+
+  if (ctx.v3) {
+    // Quiz answers and what this member has liked before. Each moves a profile by at most 3 points (one
+    // shared interest), and their reasons come last, so they never push out the ones above.
+    const fit = personalityFit(ctx.traits.get(ctx.viewerId), ctx.traits.get(c.user_id));
+    if (fit) {
+      score += ((fit.score - 50) / 50) * 3;
+      if (fit.reasons[0]) reasons.push(fit.reasons[0]);
+    }
+    const liking = tasteMatch(ctx.taste, c.interests.map((i) => i.interest_id));
+    score += liking.value * 3;
+    const favourite = c.interests.find((i) => i.interest_id === liking.top);
+    if (favourite) reasons.push(`You often like people into ${favourite.interest.name}`);
+  }
   // A boost (FR-MON-05) moves a member up for its 30 minutes; the daily exposure cap still applies.
   if (ctx.boosted?.has(c.user_id)) score += 5;
   score += Math.random() * 0.5; // tie-breaker so equal profiles rotate
@@ -201,8 +220,13 @@ export function scoreCandidate(c, ctx) {
 
 export async function getFeed(userId) {
   const s = await getSettings();
-  const viewer = await loadViewer(userId);
+  const trip = await currentTrip(userId); // before the viewer: ends a finished trip, which moves them home
+  const feed = await feedFor(await loadViewer(userId), s, trip);
+  return { ...feed, trip };
+}
 
+async function feedFor(viewer, s, trip) {
+  const userId = viewer.user_id;
   if (viewer.profile.discovery_paused) return { state: 'paused', items: [] };
   if (!viewer.location_cell) return { state: 'no_location', items: [] };
   const access = await accessFor(userId);
@@ -268,16 +292,24 @@ export async function getFeed(userId) {
   const ids = pool.map(({ c }) => c.user_id);
   const personalized = await isGranted(userId, 'personalization');
   const v2 = personalized && rolloutBucket(userId, 'ranking_v2') < s['discovery.ranking_v2_percent'];
-  const [incoming, responses, boosted] = await Promise.all([
+  const v3 = v2 && rolloutBucket(userId, 'ranking_v3') < s['discovery.ranking_v3_percent'];
+  const showScore = personalized && s['compatibility.enabled'] === 1;
+  const [incoming, responses, boosted, traits, taste] = await Promise.all([
     ids.length
       ? prisma.tbl_user_like.findMany({ where: { target_user_id: userId, actor_user_id: { in: ids } }, select: { actor_user_id: true, action_type: true } })
       : [],
     v2 ? responseStats(ids) : new Map(),
     boostedIds(ids, now),
+    v3 || showScore ? traitsOf([userId, ...ids]) : new Map(),
+    v3 ? ifMigrated(() => tasteFor(userId), new Map()) : new Map(),
   ]);
   const ctx = {
     now,
     v2,
+    v3,
+    viewerId: userId,
+    traits,
+    taste,
     personalized,
     intent: pref.intent,
     interestIds: new Set(viewer.interests.map((i) => i.interest_id)),
@@ -300,16 +332,29 @@ export async function getFeed(userId) {
   await pipeline.exec();
 
   const full = await prisma.tbl_user_master.findMany({
-    where: { user_id: { in: ranked.map((r) => r.c.user_id) } },
+    where: { user_id: { in: [...ranked.map((r) => r.c.user_id), ...(showScore ? [userId] : [])] } },
     include: PUBLIC_PROFILE_INCLUDE,
   });
   const byId = new Map(full.map((u) => [u.user_id, u]));
+  const visiting = await visitingOf(ranked.map((r) => r.c.user_id));
+  const scoreOf = (id) => {
+    if (!showScore) return null;
+    const { score, label } = compatibility(factsOf(byId.get(userId), traits.get(userId)), factsOf(byId.get(id), traits.get(id)));
+    return score === null ? null : { score, label };
+  };
   return {
     state: 'ok',
     filtersApplied: filtered,
     items: ranked.map((r) => ({
-      ...publicProfile(byId.get(r.c.user_id), { viewerInterestIds: ctx.interestIds, distanceBand: distanceBand(r.km) }),
+      ...publicProfile(byId.get(r.c.user_id), {
+        viewerInterestIds: ctx.interestIds,
+        // On a trip, distances would be from the middle of the city, not from the member.
+        distanceBand: trip ? null : distanceBand(r.km),
+        visiting: visiting.get(r.c.user_id),
+      }),
       whyYouSeeThis: r.reasons,
+      // { score, label }, or null when the two profiles share too little; the breakdown is GET /users/:id/compatibility.
+      compatibility: scoreOf(r.c.user_id),
     })),
   };
 }
@@ -490,12 +535,13 @@ export async function likesReceivedList(userId) {
   });
   const users = await prisma.tbl_user_master.findMany({ where: { user_id: { in: likes.map((l) => l.actor_user_id) } }, include: PUBLIC_PROFILE_INCLUDE });
   const byId = new Map(users.map((u) => [u.user_id, u]));
+  const visiting = await visitingOf([...byId.keys()]);
   const items = new Map();
   for (const l of likes) {
     if (l.liked_item && byId.has(l.actor_user_id)) items.set(l.like_id, likedItemView(await resolveLikedItem(userId, l.liked_item)));
   }
   return likes.filter((l) => byId.has(l.actor_user_id)).map((l) => ({
-    ...publicProfile(byId.get(l.actor_user_id), { distanceBand: null }),
+    ...publicProfile(byId.get(l.actor_user_id), { visiting: visiting.get(l.actor_user_id) }),
     superLike: l.action_type === 'super_like',
     likedAt: l.created_date,
     // What they liked on your profile (if it's still there) and what they said.
@@ -515,5 +561,5 @@ export async function rewindLastPass(userId) {
     include: PUBLIC_PROFILE_INCLUDE,
   });
   if (!u || (await isBlockedEitherWay(userId, last.target_user_id))) throw notFound('DISC_NOTHING_TO_REWIND', 'There’s nobody to bring back');
-  return publicProfile(u, { distanceBand: null });
+  return publicProfile(u, { visiting: (await visitingOf([u.user_id])).get(u.user_id) });
 }

@@ -5,6 +5,7 @@ import { env } from '../../config/env.js';
  * is looked up again by ID when sent, so a client can't pass off any other URL as a GIF. The app loads
  * the images from GIPHY's CDN and shows "Powered by GIPHY", as GIPHY's terms require.
  *
+ *   attribution              the credit line the picker must show
  *   enabled()                → boolean
  *   trending(offset)         → { items: Gif[], next: number | null }
  *   search(query, offset)    → { items: Gif[], next: number | null }
@@ -42,6 +43,7 @@ function toGif(g) {
 }
 
 export const giphy = {
+  attribution: 'Powered by GIPHY',
   /** Replaceable in tests. */
   key: env.GIPHY_API_KEY ?? null,
   async fetchJson(url) {

@@ -14,6 +14,9 @@ import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { ownLifestyle } from '../masters/lookups.service.js';
 import { notify } from '../notifications/notifications.service.js';
 import { noteText } from '../discovery/likeNotes.js';
+import { checkinForExport } from '../safety/dateCheckin.service.js';
+import { tripView } from '../travel/travel.service.js';
+import { contactView } from '../safety/trustedContact.js';
 import { consumeOtp, identifierField, normalizeIdentifier, requestOtp, riskSubject } from '../auth/auth.service.js';
 
 const DAY_MS = 86_400_000;
@@ -172,6 +175,8 @@ export async function completeDeletion(requestId) {
       await tx.tbl_user_lookup.deleteMany({ where: mine });
       await tx.tbl_user_preference_lookup.deleteMany({ where: mine });
       await tx.tbl_user_location_cell.deleteMany({ where: mine });
+      await tx.tbl_user_travel.deleteMany({ where: mine });
+      await tx.tbl_reward_entry.deleteMany({ where: mine });
       await tx.tbl_city_waitlist.deleteMany({ where: mine });
       // Only the outcome would remain, and the account is going: verification rows go too.
       await tx.tbl_user_verification.deleteMany({ where: mine });
@@ -180,6 +185,12 @@ export async function completeDeletion(requestId) {
       await tx.tbl_user_credit.deleteMany({ where: mine });
       // A personal invite code stops working; codes others redeemed keep their redemption rows.
       await tx.tbl_invite_code.updateMany({ where: { owner_user_id: uid }, data: { is_activated: false, owner_user_id: null } });
+      // The quiz and "more / less like this" go; usage rows keep only counts and cost.
+      await tx.tbl_user_personality.deleteMany({ where: mine });
+      await tx.tbl_recommendation_feedback.deleteMany({ where: { OR: [{ actor_user_id: uid }, { target_user_id: uid }] } });
+      await tx.tbl_ai_usage.updateMany({ where: mine, data: { user_id: null } });
+      await tx.tbl_date_checkin.deleteMany({ where: mine });
+      await tx.tbl_trusted_contact.deleteMany({ where: mine });
       await tx.tbl_user_like.deleteMany({ where: { OR: [{ actor_user_id: uid }, { target_user_id: uid }] } });
       await tx.tbl_user_pass_history.deleteMany({ where: { OR: [{ actor_user_id: uid }, { target_user_id: uid }] } });
       await tx.tbl_user_block.deleteMany({ where: { blocker_user_id: uid } });
@@ -343,6 +354,13 @@ export async function collectPersonalData(userId) {
       verifications: { orderBy: { verification_id: 'asc' } },
       subscriptions: { include: { plan: true }, orderBy: { subscription_id: 'asc' } },
       transactions: { include: { product: true }, orderBy: { transaction_id: 'asc' } },
+      personality: true,
+      feedback_given: { orderBy: { feedback_id: 'asc' } },
+      ai_usage: { orderBy: { usage_id: 'desc' }, take: 1000 },
+      trusted_contact: true,
+      date_checkins: { orderBy: { checkin_id: 'asc' } },
+      travel: true,
+      reward_entries: { orderBy: { entry_id: 'asc' } },
     },
   });
   const matches = await prisma.tbl_match_master.findMany({
@@ -411,6 +429,14 @@ export async function collectPersonalData(userId) {
     consents: u.consents.map((c) => ({ purpose: c.purpose, granted: c.granted, noticeVersion: c.notice_version, at: c.created_date })),
     sessions: u.sessions.map((s) => ({ device: s.device_name, platform: s.platform, ipAddress: s.ip_address, startedAt: s.created_date, lastActiveAt: s.last_activity_at, endedAt: s.revoked_at })),
     likesSent: u.likes_sent.map((l) => ({ memberId: l.target_user_id.toString(), type: l.action_type, at: l.created_date, note: noteText(l), likedItem: l.liked_item ?? null })),
+    datingQuiz: u.personality && { answers: u.personality.answers, result: u.personality.traits, at: u.personality.updated_date },
+    suggestionFeedback: u.feedback_given.map((f) => ({ memberId: f.target_user_id.toString(), rating: f.rating, at: f.updated_date })),
+    // What was asked for and when. The ideas themselves are never stored.
+    ideasRequested: u.ai_usage.map((r) => ({ feature: r.feature, madeBy: r.engine, at: r.created_date })),
+    trip: tripView(u.travel),
+    rewardPoints: u.reward_entries.map((r) => ({ for: r.entry_key, points: r.points, at: r.created_date })),
+    safetyContact: contactView(u.trusted_contact),
+    dateCheckins: u.date_checkins.map(checkinForExport),
     passes: u.passes_sent.map((x) => ({ memberId: x.target_user_id.toString(), at: x.created_date })),
     matches: matches.map((m) => ({ matchId: m.match_id.toString(), memberId: other(m).toString(), status: m.status, matchedAt: m.matched_at, endedAt: m.unmatched_at })),
     // Photos and voice notes are listed by kind; their files can be saved from the chat.

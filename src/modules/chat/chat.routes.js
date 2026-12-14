@@ -5,6 +5,7 @@ import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
 import * as chat from './chat.service.js';
 import { findGifs } from './chat.media.js';
+import { gifProvider } from '../../providers/index.js';
 import * as actions from './chat.actions.js';
 import { DATE_ACTIVITIES } from './chat.dates.js';
 import { setPresence } from './presence.js';
@@ -118,13 +119,13 @@ conversationsRouter.put('/:id/mute', async (req, res) => {
   ok(res, await chat.setMuted(req.user.user_id, parse(idParam, req.params.id), muted));
 });
 
-/** GIF picker (GIPHY through the API, so the key stays on the server). Empty q = trending. */
+/** GIF picker (GIPHY through the API, or the built-in set without a key). Empty q = trending. */
 export const gifsRouter = Router();
 
 gifsRouter.get('/', async (req, res) => {
   const s = await getSettings();
   const query = parse(z.object({ q: z.string().trim().max(s['messages.gif_query_max']).optional(), offset: z.coerce.number().int().min(0).max(500).default(0) }), req.query);
-  ok(res, { ...(await findGifs(req.user.user_id, query)), attribution: 'Powered by GIPHY' });
+  ok(res, { ...(await findGifs(req.user.user_id, query)), attribution: gifProvider.attribution });
 });
 
 export const icebreakersRouter = Router();

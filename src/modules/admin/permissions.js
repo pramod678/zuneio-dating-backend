@@ -17,7 +17,7 @@ export const PERMISSIONS = {
   'appeals.review': 'Decide appeals against enforcement decisions made by someone else',
   'messages.break_glass': 'Open time-limited access to a member\'s conversations for an open safety case',
   'audit.view': 'View and verify the audit log',
-  'config.manage': 'Change runtime limits',
+  'config.manage': 'Change runtime limits, feature flags and app versions',
   'masters.manage': 'Manage master data: interests, prompts, icebreakers, report reasons and profile option lists',
   'verification.review': 'Review photo verification selfies',
   'growth.manage': 'Manage launch cities, waitlists and invite codes',

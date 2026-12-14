@@ -22,6 +22,14 @@ import { verificationRouter } from '../modules/verification/verification.routes.
 import { billingRouter, storeWebhook } from '../modules/billing/billing.routes.js';
 import { callsRouter } from '../modules/calls/calls.routes.js';
 import { callsAvailable } from '../modules/calls/calls.service.js';
+import { checkinsAvailable } from '../modules/safety/dateCheckin.service.js';
+import { compatibilityRouter, personalityRouter } from '../modules/compatibility/compatibility.routes.js';
+import { aiRouter } from '../modules/ai/ai.routes.js';
+import { rewardsRouter } from '../modules/rewards/rewards.routes.js';
+import { rewardsAvailable } from '../modules/rewards/rewards.service.js';
+import { travelRouter } from '../modules/travel/travel.routes.js';
+import { travelOffered } from '../modules/travel/travel.service.js';
+import { appUpdateRouter } from '../modules/appReleases/appReleases.routes.js';
 
 export const apiRouter = Router();
 
@@ -79,10 +87,11 @@ apiRouter.get('/config', async (req, res) => {
     realtimePath: '/realtime',
     grievanceOfficer: supportMeta().grievanceOfficer,
     supportEmail: supportMeta().supportEmail,
-    features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), calls: callsAvailable(s), gifs: await gifsAvailable(), razorpay: razorpayInAppPlatforms },
+    features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), compatibility: s['compatibility.enabled'] === 1, ideas: s['ai.enabled'] === 1, dateCheckins: checkinsAvailable(s), travel: await travelOffered(), rewards: rewardsAvailable(s), calls: callsAvailable(s), gifs: await gifsAvailable(), razorpay: razorpayInAppPlatforms },
   });
 });
 
+apiRouter.use('/app', appUpdateRouter);
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/help', helpRouter);
 apiRouter.get('/growth/cities', publicCities);
@@ -103,13 +112,17 @@ apiRouter.use('/support', supportRouter);
 
 apiRouter.use('/me/media', mediaRouter);
 apiRouter.use('/me/verification', notSuspended, verificationRouter);
+apiRouter.use('/me/personality', requireActiveMember, personalityRouter);
+apiRouter.use('/me/rewards', requireActiveMember, rewardsRouter);
+apiRouter.use('/me/travel', requireActiveMember, travelRouter);
 apiRouter.use('/me', meRouter);
 apiRouter.use('/', notSuspended, catalogueRouter);
 apiRouter.use('/', notSuspended, billingRouter);
 
 apiRouter.use('/discovery', requireActiveMember, discoveryRouter);
 apiRouter.use('/matches', requireActiveMember, matchesRouter);
-apiRouter.use('/users', requireActiveMember, usersRouter);
+apiRouter.use('/users', requireActiveMember, usersRouter, compatibilityRouter);
+apiRouter.use('/ai', requireActiveMember, aiRouter);
 apiRouter.use('/conversations', requireActiveMember, conversationsRouter);
 apiRouter.use('/calls', notSuspended, callsRouter);
 apiRouter.use('/icebreakers', requireActiveMember, icebreakersRouter);

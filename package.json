@@ -28,6 +28,7 @@
     "env:check": "node scripts/check-env.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
     "@prisma/client": "6.19.3",
     "@socket.io/redis-adapter": "8.3.0",
     "@tensorflow/tfjs": "4.22.0",

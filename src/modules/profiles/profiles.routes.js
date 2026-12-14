@@ -17,6 +17,7 @@ import { assignCity } from '../growth/growth.service.js';
 import { hiddenFieldsOf, HIDEABLE_KEYS, setHiddenFields, visibilityView } from './visibility.js';
 import { advancedFiltersBody, filtersActive, filtersOf, filtersView, setFilters } from '../discovery/filters.js';
 import { requireFeature } from '../billing/billing.service.js';
+import { saveHomeCell, visitingOf } from '../travel/travel.service.js';
 
 const GENDERS = ['woman', 'man', 'non_binary', 'other'];
 const INTENTS = ['dating', 'friendship', 'long_term', 'other'];
@@ -234,11 +235,7 @@ meRouter.put('/location', async (req, res) => {
     req.body,
   );
   const cell = ngeohash.encode(latitude, longitude, GEOHASH_PRECISION);
-  await prisma.tbl_user_location_cell.upsert({
-    where: { user_id: req.user.user_id },
-    create: { user_id: req.user.user_id, geohash: cell },
-    update: { geohash: cell },
-  });
+  await saveHomeCell(req.user.user_id, cell);
   // Sharing a location (after the device permission prompt) is the consent; it is recorded when the
   // latest choice is not already "granted", including after a withdrawal in the consent centre.
   await recordConsent(req.user.user_id, 'location', true, { source: 'device_permission', req });
@@ -272,7 +269,8 @@ meRouter.post('/onboarding/complete', async (req, res) => {
 meRouter.get('/preview', async (req, res) => {
   const u = await prisma.tbl_user_master.findUnique({ where: { user_id: req.user.user_id }, include: PUBLIC_PROFILE_INCLUDE });
   if (!u.profile.display_name) throw forbidden('PROFILE_INCOMPLETE', 'Finish setting up your profile first');
-  ok(res, { ...publicProfile(u, { distanceBand: 'Nearby' }), hiddenFields: u.visibility?.hidden_fields ?? [] });
+  const visiting = (await visitingOf([u.user_id])).get(u.user_id);
+  ok(res, { ...publicProfile(u, { distanceBand: 'Nearby', visiting }), hiddenFields: u.visibility?.hidden_fields ?? [] });
 });
 
 /** Field-level visibility (FR-PROF-08). */

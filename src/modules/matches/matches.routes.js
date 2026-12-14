@@ -7,6 +7,7 @@ import { consume } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { publicProfile, PUBLIC_PROFILE_INCLUDE, photoUrl } from '../profiles/profile.serializer.js';
+import { visitingOf } from '../travel/travel.service.js';
 import { ageFromDob } from '../profiles/profile.helpers.js';
 import { isBlockedEitherWay, scanRequired, visibleUserWhere } from '../discovery/discovery.service.js';
 import { announceClosed } from '../chat/chat.events.js';
@@ -96,5 +97,5 @@ usersRouter.get('/:id/profile', async (req, res) => {
   if (!user) throw notFound();
 
   const mine = await prisma.tbl_user_interest.findMany({ where: { user_id: me }, select: { interest_id: true } });
-  ok(res, publicProfile(user, { viewerInterestIds: new Set(mine.map((i) => i.interest_id)) }));
+  ok(res, publicProfile(user, { viewerInterestIds: new Set(mine.map((i) => i.interest_id)), visiting: (await visitingOf([id])).get(id) }));
 });

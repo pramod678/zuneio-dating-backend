@@ -13,6 +13,27 @@ export const SETTING_DEFAULTS = {
   // SRS §3.3: ranking changes ship behind a rollout. Share of members (0–100) ranked with the v2
   // signals (shared prompts, same intent, response rate, likes received); 0 is the kill switch.
   'discovery.ranking_v2_percent': 100,
+  // v3 adds the dating quiz and what the member has liked before, on top of v2. 0 is its kill switch.
+  'discovery.ranking_v3_percent': 100,
+  // Compatibility score on profiles and cards: 1 = shown, 0 = hidden.
+  'compatibility.enabled': 1,
+  // Writing help and ideas (bio, openers, replies, dates, profile tips). 0 turns all of it off.
+  'ai.enabled': 1,
+  // Requests one member can make in a day, across all of those.
+  'ai.daily_requests': 40,
+  // With AI_PROVIDER=anthropic: once the month's estimated cost reaches this many US dollars, the free
+  // built-in ideas are used until next month. 0 = never call the paid model.
+  'ai.monthly_budget_usd': 20,
+  // "Check on me after this date": 1 = on. Off until staff have tried it with a real contact, because it emails
+  // people outside the app and only works while the server is awake and EMAIL_PROVIDER can send.
+  'safety.checkin_enabled': 0,
+  // How long a member has to answer "are you safe?" before their contact is told.
+  'safety.checkin_grace_minutes': 30,
+  // Points for coming by each day: 1 = on. Off until you decide to give Super Likes and Boosts away for them.
+  'rewards.enabled': 0,
+  // What a Super Like and a Boost cost in points. Seven days in a row earn 90 points, plus badges.
+  'rewards.super_like_points': 100,
+  'rewards.boost_points': 400,
   'likes.free_daily_limit': 50,
   'likes.free_daily_super_likes': 1,
   'likes.burst_per_minute': 30,
@@ -131,6 +152,16 @@ export const SETTING_DEFAULTS = {
  */
 const TEXT = [1, 20_000];
 export const SETTING_RANGES = {
+  'discovery.ranking_v3_percent': [0, 100],
+  'compatibility.enabled': [0, 1],
+  'ai.enabled': [0, 1],
+  'ai.daily_requests': [1, 1000],
+  'ai.monthly_budget_usd': [0, 100_000],
+  'safety.checkin_enabled': [0, 1],
+  'safety.checkin_grace_minutes': [10, 180],
+  'rewards.enabled': [0, 1],
+  'rewards.super_like_points': [10, 100_000],
+  'rewards.boost_points': [10, 100_000],
   'media.auto_approve_mode': [0, 2],
   'profile.name_max': TEXT,
   'profile.pronouns_max': TEXT,

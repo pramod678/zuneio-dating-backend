@@ -124,6 +124,12 @@ const schema = z.object({
   // local (default) = self-hosted face match of the selfie against the approved profile photos: a clear
   // match is approved, anything else goes to staff. manual = staff review every selfie.
   VERIFICATION_PROVIDER: z.enum(['manual', 'local']).default('local'),
+  // Writing help and ideas. local (default) = the built-in ideas only: free, on this server, nothing sent
+  // anywhere. anthropic = Claude writes them for members who agreed to it, within the monthly budget set in the
+  // admin console (ai.monthly_budget_usd); this costs money per request and needs ANTHROPIC_API_KEY.
+  AI_PROVIDER: z.enum(['local', 'anthropic']).default('local'),
+  ANTHROPIC_API_KEY: optional(z.string().min(20)),
+  AI_MODEL: z.enum(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']).default('claude-opus-5-5'),
   // Purchase validation (FR-MON-02). dev = signed test tokens, refused in production; stores = Google Play + App Store.
   // none = no store purchases (e.g. Razorpay only).
   BILLING_PROVIDER: z.enum(['dev', 'stores', 'none']).default('dev'),
@@ -193,7 +199,7 @@ const schema = z.object({
   // true in production (calls stay off until TURN is configured) and false elsewhere (same-network testing).
   CALLS_RELAY_ONLY: optional(z.enum(['true', 'false'])),
 
-  // GIFs in chat (GIPHY). Unset = no GIF button. The key stays on the server: the app searches through the API.
+  // GIFs in chat (GIPHY). Unset = a built-in set of animated emoji. The key stays on the server: the app searches through the API.
   GIPHY_API_KEY: optional(z.string().min(16)),
 
   TERMS_VERSION: z.string().min(1),
@@ -243,6 +249,7 @@ const parsed = schema
         ctx.addIssue({ code: 'custom', path: ['TWILIO_FROM'], message: 'TWILIO_FROM or TWILIO_MESSAGING_SERVICE_SID required when OTP_PROVIDER=twilio' });
       }
     }
+    if (e.AI_PROVIDER === 'anthropic') need(['ANTHROPIC_API_KEY'], 'when AI_PROVIDER=anthropic');
     if (e.ENCRYPTION_ENABLED) need(['ENCRYPTION_KEY'], 'when ENCRYPTION_ENABLED=true');
     // The key from the documentation examples is public.
     if (e.NODE_ENV === 'production' && e.ENCRYPTION_ENABLED && /^(0123456789abcdef)+$/.test(e.ENCRYPTION_KEY ?? '')) {

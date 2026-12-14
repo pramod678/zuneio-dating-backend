@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../common/prisma.js';
+import { forbidden } from '../../common/errors.js';
 import { ok } from '../../common/response.js';
 import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
+import { answerCheckin, cancelCheckin, checkinsAvailable, checkinsFor, setCheckin } from './dateCheckin.service.js';
+import { contactOf, contactView, removeContact, saveContact } from './trustedContact.js';
 import { blockUser, createReport, safetyStatus, unblockUser } from './safety.service.js';
 
 const reportBody = (s) => z.object({
@@ -49,4 +52,34 @@ safetyRouter.get('/report-reasons', async (req, res) => {
 
 safetyRouter.get('/safety/status', async (req, res) => {
   ok(res, await safetyStatus(req.user));
+});
+
+// ─────────────────────────────────────────────── Date check-ins. Like blocking, open to restricted members too.
+
+safetyRouter.get('/safety/checkins', async (req, res) => ok(res, await checkinsFor(req.user.user_id)));
+
+safetyRouter.put('/safety/contact', async (req, res) => {
+  const body = parse(z.object({ name: z.string().trim().min(1).max(40), email: z.email().max(254) }), req.body);
+  if (!checkinsAvailable(await getSettings())) throw forbidden('CHECKIN_OFF', 'Date check-ins aren’t available at the moment');
+  ok(res, await saveContact(req.user, body));
+});
+
+safetyRouter.delete('/safety/contact', async (req, res) => {
+  await removeContact(req.user.user_id);
+  ok(res, contactView(await contactOf(req.user.user_id)));
+});
+
+safetyRouter.put('/safety/plans/:planId/checkin', async (req, res) => {
+  const body = parse(z.object({ dueAt: z.coerce.date(), utcOffsetMinutes: z.number().int().min(-840).max(840) }), req.body);
+  ok(res, await setCheckin(req.user.user_id, parse(idParam, req.params.planId), body));
+});
+
+safetyRouter.delete('/safety/checkins/:id', async (req, res) => {
+  await cancelCheckin(req.user.user_id, parse(idParam, req.params.id));
+  ok(res, { cancelled: true });
+});
+
+safetyRouter.post('/safety/checkins/:id/answer', async (req, res) => {
+  const { answer } = parse(z.object({ answer: z.enum(['safe', 'help']) }), req.body);
+  ok(res, await answerCheckin(req.user.user_id, parse(idParam, req.params.id), answer));
 });

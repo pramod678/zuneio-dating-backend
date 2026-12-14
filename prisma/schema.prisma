@@ -284,15 +284,15 @@ model tbl_user_master {
   lookups             tbl_user_lookup[]
   preference_lookups  tbl_user_preference_lookup[]
   media               tbl_profile_media[]
-  likes_sent          tbl_user_like[]              @relation("like_actor")
-  likes_received      tbl_user_like[]              @relation("like_target")
-  passes_sent         tbl_user_pass_history[]      @relation("pass_actor")
-  blocks_made         tbl_user_block[]             @relation("block_blocker")
-  blocks_received     tbl_user_block[]             @relation("block_blocked")
-  matches_low         tbl_match_master[]           @relation("match_low")
-  matches_high        tbl_match_master[]           @relation("match_high")
-  reports_made        tbl_user_report[]            @relation("report_reporter")
-  reports_received    tbl_user_report[]            @relation("report_reported")
+  likes_sent          tbl_user_like[]               @relation("like_actor")
+  likes_received      tbl_user_like[]               @relation("like_target")
+  passes_sent         tbl_user_pass_history[]       @relation("pass_actor")
+  blocks_made         tbl_user_block[]              @relation("block_blocker")
+  blocks_received     tbl_user_block[]              @relation("block_blocked")
+  matches_low         tbl_match_master[]            @relation("match_low")
+  matches_high        tbl_match_master[]            @relation("match_high")
+  reports_made        tbl_user_report[]             @relation("report_reporter")
+  reports_received    tbl_user_report[]             @relation("report_reported")
   moderation_cases    tbl_moderation_case[]
   enforcement_actions tbl_enforcement_action[]
   notifications       tbl_notification[]
@@ -315,8 +315,16 @@ model tbl_user_master {
   attachments         tbl_message_attachment[]
   reactions           tbl_message_reaction[]
   message_stars       tbl_message_star[]
-  calls_made          tbl_call[]                   @relation("call_caller")
-  calls_received      tbl_call[]                   @relation("call_callee")
+  calls_made          tbl_call[]                    @relation("call_caller")
+  calls_received      tbl_call[]                    @relation("call_callee")
+  personality         tbl_user_personality?
+  feedback_given      tbl_recommendation_feedback[] @relation("feedback_actor")
+  feedback_received   tbl_recommendation_feedback[] @relation("feedback_target")
+  ai_usage            tbl_ai_usage[]
+  trusted_contact     tbl_trusted_contact?
+  date_checkins       tbl_date_checkin[]
+  travel              tbl_user_travel?
+  reward_entries      tbl_reward_entry[]
 
   @@index([account_status, discovery_eligible])
 }
@@ -464,6 +472,37 @@ model tbl_user_location_cell {
   user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
 
   @@index([geohash])
+}
+
+/// Points earned (+) and spent (-). A member's points are the sum; see modules/rewards.
+model tbl_reward_entry {
+  entry_id     BigInt   @id @default(autoincrement())
+  user_id      BigInt
+  /// What it was for, once per member: daily:2026-12-14, badge:quiz, spent:<credit id>.
+  entry_key    String
+  points       Int
+  created_date DateTime @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([user_id, entry_key])
+  @@index([created_date])
+}
+
+/// Travel mode: while a row exists, tbl_user_location_cell holds the visited city's cell and the member's own
+/// cell waits here (see modules/travel). Ending the trip puts it back.
+model tbl_user_travel {
+  user_id      BigInt   @id
+  /// A key from modules/travel/cities.js.
+  city_code    String
+  home_geohash String
+  ends_at      DateTime
+  created_date DateTime @default(now())
+  updated_date DateTime @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([ends_at])
 }
 
 model tbl_interest_master {
@@ -638,6 +677,65 @@ model tbl_user_pass_history {
   @@unique([actor_user_id, target_user_id])
 }
 
+enum RecommendationRating {
+  more
+  less
+}
+
+/// The voluntary "How you date" quiz: the answers (question key to 1-5) and the five 0-100 scales worked
+/// out from them (modules/compatibility/personality.js). Other members never see either; they only see
+/// where the two of them are alike or differ.
+model tbl_user_personality {
+  user_id      BigInt   @id
+  quiz_version Int
+  answers      Json
+  traits       Json
+  created_date DateTime @default(now())
+  updated_date DateTime @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+/// "More like this" / "Less like this" on a suggested profile. Private to the member who gave it; it only
+/// tunes their own Discover order (modules/compatibility/taste.js).
+model tbl_recommendation_feedback {
+  feedback_id    BigInt               @id @default(autoincrement())
+  actor_user_id  BigInt
+  target_user_id BigInt
+  rating         RecommendationRating
+  created_date   DateTime             @default(now())
+  updated_date   DateTime             @updatedAt
+
+  actor  tbl_user_master @relation("feedback_actor", fields: [actor_user_id], references: [user_id], onDelete: Cascade)
+  target tbl_user_master @relation("feedback_target", fields: [target_user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([actor_user_id, target_user_id])
+  @@index([target_user_id])
+}
+
+/// One row per writing or idea request, for limits, cost and reliability figures. Never holds what was
+/// asked or suggested. `engine` is rules (free, on this server) or the AI provider's name.
+model tbl_ai_usage {
+  usage_id      BigInt   @id @default(autoincrement())
+  user_id       BigInt?
+  feature       String
+  engine        String
+  model         String?
+  /// ok, refused (the model declined), failed (an error; the built-in ideas were used instead)
+  status        String
+  input_tokens  Int      @default(0)
+  output_tokens Int      @default(0)
+  /// Estimated, in millionths of a US dollar (list price of the model that answered).
+  cost_micros   Int      @default(0)
+  duration_ms   Int      @default(0)
+  created_date  DateTime @default(now())
+
+  user tbl_user_master? @relation(fields: [user_id], references: [user_id], onDelete: SetNull)
+
+  @@index([created_date])
+  @@index([user_id])
+}
+
 /// Canonical ordering: user_low_id < user_high_id, unique per pair (SRS §6.2).
 model tbl_match_master {
   match_id     BigInt      @id @default(autoincrement())
@@ -756,23 +854,91 @@ model tbl_message_attachment {
 /// "Plan a date": a proposal sent as a chat card (message kind `date`). The proposer is the message's
 /// sender. Place and note are encrypted at rest like message bodies (a meeting place is sensitive).
 model tbl_date_plan {
-  plan_id      BigInt         @id @default(autoincrement())
-  message_id   BigInt         @unique
+  plan_id          BigInt         @id @default(autoincrement())
+  message_id       BigInt         @unique
   /// coffee, drinks, dinner, walk, activity or video (validated by the API).
-  activity     String
-  starts_at    DateTime
+  activity         String
+  starts_at        DateTime
   /// AES-256-GCM JSON { place, note }, bound to the conversation like message bodies.
-  details_enc  String
-  status       DatePlanStatus @default(proposed)
-  responded_at DateTime?
+  details_enc      String
+  status           DatePlanStatus @default(proposed)
+  responded_at     DateTime?
   /// The "starts in about an hour" push went to both members (see datesSweep).
   reminder_sent_at DateTime?
-  created_date DateTime       @default(now())
-  updated_date DateTime       @updatedAt
+  created_date     DateTime       @default(now())
+  updated_date     DateTime       @updatedAt
 
-  message tbl_message @relation(fields: [message_id], references: [message_id], onDelete: Cascade)
+  message  tbl_message        @relation(fields: [message_id], references: [message_id], onDelete: Cascade)
+  checkins tbl_date_checkin[]
 
   @@index([status, starts_at])
+}
+
+enum TrustedContactStatus {
+  pending
+  confirmed
+  declined
+}
+
+enum DateCheckinStatus {
+  scheduled
+  asked
+  safe
+  help
+  missed
+  cancelled
+}
+
+/// The one person a member chose to hear about a missed date check-in. Nothing is sent to them, apart
+/// from the invitation, until they say yes themselves (see modules/safety/trustedContact.js).
+model tbl_trusted_contact {
+  user_id      BigInt               @id
+  /// AES-256-GCM JSON { name, email }, bound to the member.
+  details_enc  String
+  /// Keyed hash, so "don't email me again" holds whoever adds the address next.
+  email_hash   String
+  /// SHA-256 of the key in the links we email; the key itself is never stored.
+  token_hash   String               @unique
+  status       TrustedContactStatus @default(pending)
+  invited_at   DateTime             @default(now())
+  responded_at DateTime?
+  created_date DateTime             @default(now())
+  updated_date DateTime             @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([email_hash])
+}
+
+/// Addresses that asked not to be emailed again. Only the keyed hash is kept.
+model tbl_contact_opt_out {
+  email_hash   String   @id
+  created_date DateTime @default(now())
+}
+
+/// "Check on me after this date." Holds its own copy of the plan, so calling it off, unmatching or
+/// deleting the account on the other side never silences it.
+model tbl_date_checkin {
+  checkin_id     BigInt            @id @default(autoincrement())
+  user_id        BigInt
+  plan_id        BigInt?
+  /// AES-256-GCM JSON { activity, startsAt, place, timezone }, bound to the member.
+  details_enc    String
+  due_at         DateTime
+  status         DateCheckinStatus @default(scheduled)
+  asked_at       DateTime?
+  answered_at    DateTime?
+  /// When the trusted contact was told. Empty with status help or missed = still to be sent, or nobody to tell.
+  alert_sent_at  DateTime?
+  alert_attempts Int               @default(0)
+  created_date   DateTime          @default(now())
+  updated_date   DateTime          @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  plan tbl_date_plan?  @relation(fields: [plan_id], references: [plan_id], onDelete: SetNull)
+
+  @@unique([user_id, plan_id])
+  @@index([status, due_at])
 }
 
 model tbl_message_star {
@@ -1088,6 +1254,29 @@ model tbl_feature_flag {
   description        String?
   updated_by         BigInt?
   updated_date       DateTime? @updatedAt
+}
+
+/// App releases in the stores, managed in the admin console (App versions). Live releases decide whether the
+/// app offers an update (optional) or stops until it is installed (mandatory).
+model tbl_app_release {
+  release_id     BigInt    @id @default(autoincrement())
+  platform       String // android | ios
+  version        String // 1.2.0
+  /// Store build number; 0 = any build of this version.
+  build_number   Int       @default(0)
+  /// Everyone on an older version must update before using the app.
+  is_mandatory   Boolean   @default(false)
+  /// false = draft: not announced to the app (for example while the store is still reviewing it).
+  is_live        Boolean   @default(false)
+  store_url      String
+  release_notes  String?
+  published_date DateTime?
+  created_by     BigInt?
+  updated_by     BigInt?
+  created_date   DateTime  @default(now())
+  updated_date   DateTime? @updatedAt
+
+  @@unique([platform, version, build_number])
 }
 
 // ───────────────────────────────────────────────────────── Admin & audit
@@ -1551,7 +1740,7 @@ model tbl_user_credit {
   credit_id      BigInt     @id @default(autoincrement())
   user_id        BigInt
   credit_type    CreditType
-  /// purchase, monthly_grant
+  /// purchase, monthly_grant, admin_grant, rewards
   source         String
   transaction_id BigInt?
   quantity       Int

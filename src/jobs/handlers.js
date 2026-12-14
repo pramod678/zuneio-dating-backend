@@ -4,7 +4,10 @@ import { buildExport, sweepAccounts } from '../modules/account/account.service.j
 import { growthSweep, notifyCityOpened } from '../modules/growth/growth.service.js';
 import { autoCheckVerification, verificationSweep } from '../modules/verification/verification.service.js';
 import { reconcileSubscriptions } from '../modules/billing/billing.service.js';
+import { ifMigrated } from '../common/ifMigrated.js';
 import { datesSweep } from '../modules/chat/chat.dates.js';
+import { checkinSweep } from '../modules/safety/dateCheckin.service.js';
+import { travelSweep } from '../modules/travel/travel.service.js';
 import { campaignSweep, runCampaign } from '../modules/notifications/campaigns.service.js';
 
 /** Job name → handler. Handlers must be idempotent: jobs can be retried. */
@@ -26,6 +29,10 @@ export const handlers = {
   'billing.reconcile': () => reconcileSubscriptions(),
   // Scheduled: "your date starts in about an hour" reminders.
   'dates.sweep': () => datesSweep(),
+  // Scheduled: asks members who wanted a check-in after a date, and tells their contact if they don't answer.
+  // Scheduled: trips that are over bring the member back to their own area.
+  'travel.sweep': () => ifMigrated(() => travelSweep()),
+  'checkins.sweep': () => ifMigrated(() => checkinSweep()),
   // Staff notification campaigns (admin Notifications page) and the sweep that starts scheduled ones.
   'notification.campaign': ({ campaignId }) => runCampaign(BigInt(campaignId)),
   'notifications.sweep': () => campaignSweep(),

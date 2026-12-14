@@ -19,6 +19,8 @@ import { callOutcome, callSummary, durationSeconds } from '../calls/call.format.
 import { assertMediaAllowed, attachmentView, createAttachment, readyAttachment, resolveGif } from './chat.media.js';
 import { hasFeature, requireFeature } from '../billing/billing.service.js';
 import * as dates from './chat.dates.js';
+import { ifMigrated } from '../../common/ifMigrated.js';
+import { planCalledOff } from '../safety/dateCheckin.service.js';
 import { activeNow, activeStatusOn } from './presence.js';
 
 /** FR-MSG-10: a fixed set, so reactions can't carry their own messages. */
@@ -548,4 +550,8 @@ const messaging = { participantView, receiptsFor, findByClientId, messageView, m
 
 export const proposeDate = (user, conversationId, input) => dates.proposeDate(user, conversationId, input, messaging);
 export const respondToDate = (meId, conversationId, planId, response) => dates.respondToDate(meId, conversationId, planId, response, messaging);
-export const cancelDate = (meId, conversationId, planId) => dates.cancelDate(meId, conversationId, planId, messaging);
+export async function cancelDate(meId, conversationId, planId) {
+  const result = await dates.cancelDate(meId, conversationId, planId, messaging);
+  await ifMigrated(() => planCalledOff(planId, meId));
+  return result;
+}

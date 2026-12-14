@@ -51,7 +51,7 @@ moderationRouter.get('/moderation/cases', requirePermission('moderation.view'), 
       assigned: z.enum(['me', 'unassigned', 'any']).default('any'),
       caseType: z.enum(['child_safety', 'harassment', 'scam', 'content']).optional(),
       priority: z.coerce.number().int().min(0).max(2).optional(),
-      origin: z.enum(['automated', 'member_report']).optional(),
+      origin: z.enum(['automated', 'member_report', 'account_signals']).optional(),
     }),
     req.query,
   );

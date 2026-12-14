@@ -15,7 +15,9 @@
  *   billing.verify / subscriptionState / parseNotification / refund (see billing/devBilling.js); the
  *     `platform` picks the adapter: razorpay → billing/razorpayBilling.js, the stores → BILLING_PROVIDER
  *   verification.submit(case)                           -> { status: 'pending', providerRef } (see verification/)
- *   gifs.enabled() / trending(offset) / search(q, offset) / get(id)   (see gifs/giphy.js)
+ *   ai.generate({ system, input, schema })              -> { output, model, inputTokens, outputTokens, costMicros }
+ *     null with AI_PROVIDER=local: the built-in ideas in modules/ai/rules are used (see ai/claudeAi.js)
+ *   gifs.enabled() / trending(offset) / search(q, offset) / get(id)   (see gifs/giphy.js, gifs/notoEmoji.js)
  *
  * push.send may return { invalidTokens } so uninstalled devices are cleaned up.
  */
@@ -37,6 +39,9 @@ import { localVerification } from './verification/localVerification.js';
 import { devBilling } from './billing/devBilling.js';
 import { razorpayBilling, razorpayOff } from './billing/razorpayBilling.js';
 import { createS3Storage } from './storage/s3Storage.js';
+import { giphy } from './gifs/giphy.js';
+import { notoEmoji } from './gifs/notoEmoji.js';
+import { claudeAi } from './ai/claudeAi.js';
 
 const unimplemented = [];
 
@@ -113,8 +118,10 @@ export const billingProvider = {
   parseNotification: (platform, request) => billingFor(platform).parseNotification(platform, request),
   refund: (args) => billingFor(args.platform).refund(args),
 };
+export const aiProvider = claudeAi;
 export const errorReporter = env.ERROR_REPORTER === 'webhook' ? webhookReporter : logReporter;
-export { giphy as gifProvider } from './gifs/giphy.js';
+/** GIPHY with a key, otherwise the built-in animated emoji. */
+export const gifProvider = giphy.enabled() ? giphy : notoEmoji;
 
 // Production must not boot with an adapter that would only fail on first use (e.g. at sign-in).
 if (isProd && unimplemented.length) {

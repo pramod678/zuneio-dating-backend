@@ -36,7 +36,7 @@ if (isProd) {
   if (env.PUSH_PROVIDER === 'fcm') warn.push('FCM_SERVICE_ACCOUNT_FILE must exist on the server at the configured path');
 }
 if (env.MASTER_OTP_CODE) warn.push('MASTER_OTP_CODE is set' + (env.MASTER_OTP_IDENTIFIERS.trim() ? ' (limited to MASTER_OTP_IDENTIFIERS)' : ' for every number'));
-if (!env.GIPHY_API_KEY) warn.push('GIPHY_API_KEY is empty: no GIFs in chat');
+if (!env.GIPHY_API_KEY) warn.push('GIPHY_API_KEY is empty: chat offers the built-in animated emoji instead of GIPHY');
 console.log('OK: the API would start with this file (NODE_ENV=' + env.NODE_ENV + ')');
 for (const w of warn) console.log('  warning: ' + w);
 process.exit(0);

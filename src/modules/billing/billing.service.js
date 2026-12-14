@@ -19,6 +19,7 @@ export const FEATURE_KEYS = [
   'rewind',
   'incognito',
   'advancedFilters',
+  'travelMode',
   // Calls and chat (FR-MSG-09/10/13/14/15): free by default, and administrators can move any of them to paid plans.
   'voiceCalls',
   'videoCalls',
@@ -35,7 +36,7 @@ export const FREE_PLAN_KEY = 'free';
 
 /** Used only if the Free plan row is missing: what was free before plans could control it. */
 export const FREE_DEFAULT_FEATURES = Object.freeze(
-  Object.fromEntries(FEATURE_KEYS.map((k) => [k, !['seeWhoLiked', 'rewind', 'incognito', 'advancedFilters'].includes(k)])),
+  Object.fromEntries(FEATURE_KEYS.map((k) => [k, !['seeWhoLiked', 'rewind', 'incognito', 'advancedFilters', 'travelMode'].includes(k)])),
 );
 
 /** Member-facing names, for upgrade messages. */
@@ -44,6 +45,7 @@ export const FEATURE_NAMES = {
   rewind: 'Rewind',
   incognito: 'Incognito',
   advancedFilters: 'Advanced filters',
+  travelMode: 'Travel mode',
   voiceCalls: 'Voice calls',
   videoCalls: 'Video calls',
   chatPhotos: 'Sending photos',
@@ -166,7 +168,7 @@ export async function consumeCredit(db, userId, type, now = new Date()) {
   return null;
 }
 
-async function grantCredits(db, { userId, type, quantity, source, transactionId, expiresAt }) {
+export async function grantCredits(db, { userId, type, quantity, source, transactionId, expiresAt }) {
   return db.tbl_user_credit.create({
     data: { user_id: userId, credit_type: type, quantity, remaining: quantity, source, transaction_id: transactionId ?? null, expires_at: expiresAt },
   });

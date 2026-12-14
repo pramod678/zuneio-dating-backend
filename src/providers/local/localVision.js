@@ -140,6 +140,13 @@ export const localVision = {
       return { scores, faces: { count: f.length, largest: round(f[0]?.height ?? 0), score: round(f.reduce((m, x) => Math.max(m, x.score), 0)) } };
     }),
 
+  /** Only the faces found: { count, largest } (largest = share of the image height). */
+  analyseFaces: (buffer) =>
+    serial(async () => {
+      const f = await faces(buffer);
+      return { count: f.length, largest: round(f[0]?.height ?? 0) };
+    }),
+
   /** Faces with recognition descriptors, largest first. */
   faceDescriptors: (buffer) => serial(() => faces(buffer, { descriptors: true })),
 
