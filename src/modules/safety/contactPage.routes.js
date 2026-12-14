@@ -1,4 +1,5 @@
 import express, { Router } from 'express';
+import { esc, htmlPage as page } from '../../common/htmlPage.js';
 import { consume } from '../../common/rateLimit.js';
 import { answerInvitation, invitationFor } from './trustedContact.js';
 
@@ -8,21 +9,6 @@ import { answerInvitation, invitationFor } from './trustedContact.js';
  * only pressing a button does.
  */
 export const contactPageRouter = Router();
-
-const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
-const page = (title, body) => `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>${esc(title)} · Zuneio</title>
-<style>
-:root{color-scheme:light dark;--bg:#faf7fd;--card:#fff;--ink:#2a2233;--soft:#6b6375;--line:#e6dff0;--brand:#8b3df5}
-@media(prefers-color-scheme:dark){:root{--bg:#15101c;--card:#211a2b;--ink:#f3eef9;--soft:#b5abc2;--line:#3a3047;--brand:#8b3df5}}
-body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif;display:grid;min-height:100vh;place-items:center;padding:20px;box-sizing:border-box}
-main{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:28px;max-width:440px}
-h1{font-size:24px;line-height:1.25;margin:0 0 12px}p{margin:0 0 16px}.soft{color:var(--soft);font-size:15px}
-button{font:inherit;font-weight:600;width:100%;min-height:48px;border-radius:24px;border:1px solid var(--line);background:none;color:inherit;margin-top:10px;cursor:pointer}
-button.main{background:var(--brand);border-color:var(--brand);color:#fff}button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
-</style></head><body><main><h1>${esc(title)}</h1>${body}</main></body></html>`;
 
 const button = (answer, label, main) => `<button name="answer" value="${answer}"${main ? ' class="main"' : ''}>${esc(label)}</button>`;
 

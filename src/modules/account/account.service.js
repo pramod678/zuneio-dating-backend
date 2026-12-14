@@ -434,7 +434,7 @@ export async function collectPersonalData(userId) {
     // What was asked for and when. The ideas themselves are never stored.
     ideasRequested: u.ai_usage.map((r) => ({ feature: r.feature, madeBy: r.engine, at: r.created_date })),
     trip: tripView(u.travel),
-    rewardPoints: u.reward_entries.map((r) => ({ for: r.entry_key, points: r.points, at: r.created_date })),
+    rewardPoints: u.reward_entries.map((r) => ({ for: r.entry_key.replace(/^invite:.*/, 'invited a friend'), points: r.points, at: r.created_date })),
     safetyContact: contactView(u.trusted_contact),
     dateCheckins: u.date_checkins.map(checkinForExport),
     passes: u.passes_sent.map((x) => ({ memberId: x.target_user_id.toString(), at: x.created_date })),

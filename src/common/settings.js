@@ -7,6 +7,10 @@ import { prisma } from './prisma.js';
 export const SETTING_DEFAULTS = {
   'discovery.min_approved_photos': 1,
   'discovery.max_photos': 6,
+  // New members fill every photo slot (discovery.max_photos) before they can finish signing up: 1 = on.
+  // 0 = discovery.min_approved_photos is enough. Only sign-up checks this, so nobody who has already joined
+  // is hidden or blocked when it, or the number of slots, changes.
+  'discovery.require_all_photos': 1,
   'discovery.page_size': 20,
   'discovery.pass_cooldown_days': 14,
   'discovery.profile_fetch_per_hour': 120,
@@ -34,6 +38,11 @@ export const SETTING_DEFAULTS = {
   // What a Super Like and a Boost cost in points. Seven days in a row earn 90 points, plus badges.
   'rewards.super_like_points': 100,
   'rewards.boost_points': 400,
+  // Points for each invited friend who settles in, and for the friend. 0 = none.
+  'rewards.invite_points': 200,
+  'rewards.invite_friend_points': 50,
+  // Friends a member can earn for in 30 days; more wait for the next month.
+  'rewards.invite_monthly_max': 20,
   'likes.free_daily_limit': 50,
   'likes.free_daily_super_likes': 1,
   'likes.burst_per_minute': 30,
@@ -153,6 +162,9 @@ export const SETTING_DEFAULTS = {
 const TEXT = [1, 20_000];
 export const SETTING_RANGES = {
   'discovery.ranking_v3_percent': [0, 100],
+  // New members may have to fill all of them, and the app can order at most 12.
+  'discovery.max_photos': [1, 12],
+  'discovery.require_all_photos': [0, 1],
   'compatibility.enabled': [0, 1],
   'ai.enabled': [0, 1],
   'ai.daily_requests': [1, 1000],
@@ -162,6 +174,9 @@ export const SETTING_RANGES = {
   'rewards.enabled': [0, 1],
   'rewards.super_like_points': [10, 100_000],
   'rewards.boost_points': [10, 100_000],
+  'rewards.invite_points': [0, 100_000],
+  'rewards.invite_friend_points': [0, 100_000],
+  'rewards.invite_monthly_max': [1, 1000],
   'media.auto_approve_mode': [0, 2],
   'profile.name_max': TEXT,
   'profile.pronouns_max': TEXT,

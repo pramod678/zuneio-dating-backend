@@ -103,7 +103,8 @@ export async function meView(userId) {
       answer: a.answer_text,
       status: a.moderation_status,
     })),
-    photos: u.media.map(ownMedia),
+    // An upload that never finished isn't a photo.
+    photos: u.media.filter((m) => m.moderation_status !== 'pending_upload').map(ownMedia),
     hasLocation: Boolean(c.user.location_cell),
     completeness: { percent: c.percent, blocking: c.blocking, suggestions: c.suggestions },
   };
@@ -255,7 +256,7 @@ meRouter.post('/onboarding/complete', async (req, res) => {
     const sent = await prisma.tbl_user_verification.count({ where: { user_id: req.user.user_id, status: { in: ['pending', 'approved'] } } });
     if (!sent) blocking.push({ key: 'verification', label: 'Complete the face scan' });
   }
-  if (blocking.length) throw badRequest('PROFILE_INCOMPLETE', 'A few things are still needed', blocking);
+  if (blocking.length) throw badRequest('PROFILE_INCOMPLETE', `Still needed: ${blocking.map((b) => b.label).join('; ')}`, blocking);
   if (req.user.account_status === 'onboarding') {
     await prisma.tbl_user_master.update({ where: { user_id: req.user.user_id }, data: { account_status: 'active' } });
     await prisma.tbl_user_profile.update({ where: { user_id: req.user.user_id }, data: { onboarding_step: 'complete' } });

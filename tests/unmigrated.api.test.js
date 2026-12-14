@@ -23,7 +23,7 @@ after(async () => {
 test('signed-in members can still use everything that was there before', async () => {
   const [a, b] = [await member({ name: 'Asha' }), await member({ name: 'Ravi' })];
   await http.get('/api/v1/config').expect(200);
-  for (const path of ['/me', '/me/preview', '/discovery', '/discovery/likes-received', `/users/${b.id}/profile`, '/matches']) await a.get(path).expect(200);
+  for (const path of ['/me', '/me/preview', '/growth/invite', '/discovery', '/discovery/likes-received', `/users/${b.id}/profile`, '/matches']) await a.get(path).expect(200);
   await a.put('/me/location', { latitude: 19.08, longitude: 72.88 }).expect(200);
   assert.match((await prisma.tbl_user_location_cell.findUnique({ where: { user_id: a.id } })).geohash, /^te7/);
   await a.put('/me/account/consents', { purpose: 'location', granted: false }).expect(200);

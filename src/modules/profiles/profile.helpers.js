@@ -17,6 +17,9 @@ export function dobRangeForAges(minAge, maxAge, now = new Date()) {
   return { earliest, latest };
 }
 
+/** How many photos a new member adds before they can finish signing up. */
+export const photosToJoin = (s) => (s['discovery.require_all_photos'] === 1 ? s['discovery.max_photos'] : s['discovery.min_approved_photos']);
+
 const REQUIRED_FIELDS = [
   ['display_name', 'Add your name'],
   ['gender', 'Choose your gender'],
@@ -46,9 +49,9 @@ export async function completenessOf(userId) {
 
   const live = user.media.filter((m) => m.moderation_status !== 'rejected' && m.moderation_status !== 'pending_upload');
   const approved = user.media.filter((m) => m.moderation_status === 'approved');
-  if (live.length < s['discovery.min_approved_photos']) {
-    blocking.push({ key: 'photos', label: `Add at least ${s['discovery.min_approved_photos']} photo(s)` });
-  }
+  // Members who have already joined keep the lower number, so a new rule never hides them.
+  const missing = (user.account_status === 'onboarding' ? photosToJoin(s) : s['discovery.min_approved_photos']) - live.length;
+  if (missing > 0) blocking.push({ key: 'photos', label: `Add ${missing}${live.length ? ' more' : ''} ${missing === 1 ? 'photo' : 'photos'}` });
 
   if (live.length < 2) suggestions.push({ key: 'photos', label: 'Add a second photo' });
   if (!user.profile?.bio) suggestions.push({ key: 'bio', label: 'Write a short bio' });

@@ -38,6 +38,7 @@ export async function startWorker() {
   await scheduler.upsertJobScheduler('dates-sweep', { every: 5 * 60 * 1000 }, { name: 'dates.sweep', data: {} });
   await scheduler.upsertJobScheduler('checkins-sweep', { every: 2 * 60 * 1000 }, { name: 'checkins.sweep', data: {} });
   await scheduler.upsertJobScheduler('travel-sweep', { every: 10 * 60 * 1000 }, { name: 'travel.sweep', data: {} });
+  await scheduler.upsertJobScheduler('invites-sweep', { every: 10 * 60 * 1000 }, { name: 'invites.sweep', data: {} });
   await scheduler.upsertJobScheduler('notifications-sweep', { every: 60 * 1000 }, { name: 'notifications.sweep', data: {} });
   await scheduler.upsertJobScheduler('billing-reconcile', { every: 60 * 60 * 1000 }, { name: 'billing.reconcile', data: {} });
   await scheduler.close();

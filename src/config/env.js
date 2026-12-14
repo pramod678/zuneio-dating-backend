@@ -173,7 +173,7 @@ const schema = z.object({
   // address of every email the API sends, so replies land in the support inbox.
   SUPPORT_EMAIL: optional(z.string().email()),
 
-  // Invite links shared by members: `${INVITE_LINK_BASE}/<code>`. Unset = members share the code only.
+  // Invite links shared by members: `${INVITE_LINK_BASE}/<code>`. Unset = this server's own page, PUBLIC_BASE_URL/i/<code>.
   INVITE_LINK_BASE: optional(z.string().url()),
 
   // Google / Apple sign-in: the ID-token audiences the API accepts (comma-separated). Google = the Web OAuth

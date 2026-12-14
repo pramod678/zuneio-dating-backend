@@ -6,6 +6,7 @@ import { getSettings } from '../common/settings.js';
 import { authenticate, notSuspended, requireActiveMember } from '../middleware/auth.js';
 import { authRouter, sessionsRouter } from '../modules/auth/auth.routes.js';
 import { catalogueRouter, meRouter, MIN_AGE } from '../modules/profiles/profiles.routes.js';
+import { photosToJoin } from '../modules/profiles/profile.helpers.js';
 import { mediaRouter } from '../modules/media/media.routes.js';
 import { discoveryRouter } from '../modules/discovery/discovery.routes.js';
 import { matchesRouter, usersRouter } from '../modules/matches/matches.routes.js';
@@ -17,7 +18,7 @@ import { gifsAvailable } from '../modules/chat/chat.media.js';
 import { accountRouter } from '../modules/account/account.routes.js';
 import { helpRouter, supportRouter } from '../modules/support/support.routes.js';
 import { supportMeta } from '../modules/support/support.service.js';
-import { growthRouter, publicCities } from '../modules/growth/growth.routes.js';
+import { growthRouter, growthSignupRouter, publicCities } from '../modules/growth/growth.routes.js';
 import { verificationRouter } from '../modules/verification/verification.routes.js';
 import { billingRouter, storeWebhook } from '../modules/billing/billing.routes.js';
 import { callsRouter } from '../modules/calls/calls.routes.js';
@@ -46,6 +47,7 @@ apiRouter.get('/config', async (req, res) => {
     limits: {
       minApprovedPhotos: s['discovery.min_approved_photos'],
       maxPhotos: s['discovery.max_photos'],
+      photosToJoin: photosToJoin(s),
       maxMediaBytes: s['media.max_bytes'],
       otpResendSeconds: s['otp.resend_cooldown_seconds'],
       maxMessageLength: s['messages.max_length'],
@@ -87,7 +89,7 @@ apiRouter.get('/config', async (req, res) => {
     realtimePath: '/realtime',
     grievanceOfficer: supportMeta().grievanceOfficer,
     supportEmail: supportMeta().supportEmail,
-    features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), compatibility: s['compatibility.enabled'] === 1, ideas: s['ai.enabled'] === 1, dateCheckins: checkinsAvailable(s), travel: await travelOffered(), rewards: rewardsAvailable(s), calls: callsAvailable(s), gifs: await gifsAvailable(), razorpay: razorpayInAppPlatforms },
+    features: { ...Object.fromEntries(flags.map((f) => [f.flag_key, f.enabled])), compatibility: s['compatibility.enabled'] === 1, ideas: s['ai.enabled'] === 1, dateCheckins: checkinsAvailable(s), travel: await travelOffered(), rewards: rewardsAvailable(s), inviteRewards: rewardsAvailable(s) && s['rewards.invite_points'] > 0, calls: callsAvailable(s), gifs: await gifsAvailable(), razorpay: razorpayInAppPlatforms },
   });
 });
 
@@ -128,4 +130,5 @@ apiRouter.use('/calls', notSuspended, callsRouter);
 apiRouter.use('/icebreakers', requireActiveMember, icebreakersRouter);
 apiRouter.use('/presence', requireActiveMember, presenceRouter);
 apiRouter.use('/gifs', requireActiveMember, gifsRouter);
+apiRouter.use('/growth', notSuspended, growthSignupRouter);
 apiRouter.use('/growth', requireActiveMember, growthRouter);

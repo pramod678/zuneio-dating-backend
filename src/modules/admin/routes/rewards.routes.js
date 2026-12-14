@@ -17,7 +17,8 @@ rewardsAdminRouter.get('/rewards/overview', requirePermission('config.manage'), 
     prisma.$queryRaw`
       SELECT count(DISTINCT user_id)::int AS members,
              COALESCE(sum(points) FILTER (WHERE points > 0), 0)::int AS earned,
-             COALESCE(-sum(points) FILTER (WHERE points < 0), 0)::int AS spent
+             COALESCE(-sum(points) FILTER (WHERE points < 0), 0)::int AS spent,
+             (count(*) FILTER (WHERE entry_key LIKE 'invite:%'))::int AS friends
       FROM tbl_reward_entry WHERE created_date >= ${since}`,
     prisma.$queryRaw`SELECT COALESCE(sum(points), 0)::int AS points FROM tbl_reward_entry`,
     prisma.tbl_user_credit.groupBy({ by: ['credit_type'], where: { source: 'rewards', created_date: { gte: since } }, _sum: { quantity: true } }),
@@ -33,6 +34,7 @@ rewardsAdminRouter.get('/rewards/overview', requirePermission('config.manage'), 
     earned: t.earned,
     spent: t.spent,
     unspent: held.points,
+    invites: { friends: t.friends, points: s['rewards.invite_points'], friendPoints: s['rewards.invite_friend_points'], monthlyMax: s['rewards.invite_monthly_max'] },
     given: { superLikes: of('super_like'), boosts: of('boost') },
   });
 });

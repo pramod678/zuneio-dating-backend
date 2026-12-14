@@ -16,6 +16,7 @@ import { requestId } from './middleware/requestId.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { apiRouter } from './routes/index.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
+import { invitePageRouter } from './modules/growth/invitePage.routes.js';
 import { contactPageRouter } from './modules/safety/contactPage.routes.js';
 
 export function createApp() {
@@ -87,6 +88,8 @@ export function createApp() {
 
   // A trusted contact's own page, opened from an email (no account).
   app.use('/safety-contact', contactPageRouter);
+  // What an invite link shared on social media opens.
+  app.use('/i', invitePageRouter);
 
   app.use('/api/v1', apiRouter);
   app.use('/admin/v1', adminRouter);

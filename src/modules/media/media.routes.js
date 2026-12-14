@@ -18,6 +18,14 @@ export const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp', 'image/hei
 export const mediaRouter = Router();
 mediaRouter.use(notSuspended);
 
+/**
+ * Photos taking up a slot. An upload that never finished doesn't: it would leave a member one photo short
+ * of a full set for good.
+ */
+const photoCount = (userId) =>
+  prisma.tbl_profile_media.count({ where: { user_id: userId, is_deleted: false, moderation_status: { notIn: ['rejected', 'pending_upload'] } } });
+const limitReached = (s) => badRequest('MEDIA_LIMIT_REACHED', `You can have up to ${s['discovery.max_photos']} photos`);
+
 /** Step 1 of SRS §5.3: quota/type/size checks, then a signed URL to a private quarantine key. */
 mediaRouter.post('/upload-url', async (req, res) => {
   const s = await getSettings();
@@ -28,12 +36,8 @@ mediaRouter.post('/upload-url', async (req, res) => {
   if (sizeBytes > s['media.max_bytes']) throw badRequest('MEDIA_TOO_LARGE', 'This photo is too large');
 
   const userId = req.user.user_id;
-  const current = await prisma.tbl_profile_media.count({
-    where: { user_id: userId, is_deleted: false, moderation_status: { not: 'rejected' } },
-  });
-  if (current >= s['discovery.max_photos']) {
-    throw badRequest('MEDIA_LIMIT_REACHED', `You can have up to ${s['discovery.max_photos']} photos`);
-  }
+  const current = await photoCount(userId);
+  if (current >= s['discovery.max_photos']) throw limitReached(s);
   await consume(`media:${userId}`, s['media.daily_upload_limit'], 86_400, 'MEDIA_DAILY_LIMIT', 'Upload limit reached for today');
 
   const key = `quarantine/${userId}/${crypto.randomUUID()}`;
@@ -58,6 +62,9 @@ mediaRouter.post('/:id/complete', async (req, res) => {
   } catch {
     throw badRequest('MEDIA_NOT_UPLOADED', 'Upload has not finished yet');
   }
+  // Several uploads can be started before any of them finishes, so the limit is checked here too.
+  const s = await getSettings();
+  if ((await photoCount(req.user.user_id)) >= s['discovery.max_photos']) throw limitReached(s);
   const updated = await prisma.tbl_profile_media.update({ where: { media_id: id }, data: { moderation_status: 'processing' } });
   await enqueue('media.process', { mediaId: id.toString() }, { jobId: `media-${id}` });
   const fresh = await prisma.tbl_profile_media.findUnique({ where: { media_id: id } });

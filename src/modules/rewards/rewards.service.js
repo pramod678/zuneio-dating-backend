@@ -13,7 +13,8 @@ import { checkinsAvailable } from '../safety/dateCheckin.service.js';
  * There is no leaderboard (it would publish who uses a dating app and how much) and no reminder to come back.
  *
  * tbl_reward_entry is the whole record: a member's points are its sum, and the unique key means each thing
- * counts once: `daily:2026-12-14`, `badge:verified`, `spent:<credit id>`.
+ * counts once: `daily:2026-12-14`, `badge:verified`, `spent:<credit id>`. Points for invited friends
+ * (`invite:<friend>`, `invited`) are added by growth/inviteRewards.js.
  */
 
 const DAY = 86_400_000;
@@ -101,6 +102,7 @@ export async function rewardsView(userId, utcOffsetMinutes, now = new Date()) {
     waiting: (state.collectedToday ? 0 : state.dailyPoints) + state.badges.filter((b) => b.waiting).reduce((n, b) => n + b.points, 0),
     badges: state.badges,
     shop: shop(s),
+    invitePoints: s['rewards.invite_points'],
     have: { superLike: credits.superLike, boost: credits.boost },
   };
 }

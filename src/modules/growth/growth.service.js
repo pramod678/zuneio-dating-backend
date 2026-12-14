@@ -9,6 +9,8 @@ import { env } from '../../config/env.js';
 import { enqueue } from '../../jobs/queue.js';
 import { cellDistanceKm } from '../discovery/geo.js';
 import { notify } from '../notifications/notifications.service.js';
+import { rewardsAvailable } from '../rewards/rewards.service.js';
+import { inviteEarnings, NEW_MEMBER_DAYS } from './inviteRewards.js';
 
 /**
  * City-by-city launch (FR-GRO-01) and invite codes (FR-GRO-02).
@@ -113,13 +115,21 @@ function newCode(length = 8) {
 
 export const normalizeCode = (raw) => String(raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-const inviteLink = (code) => (env.INVITE_LINK_BASE ? `${env.INVITE_LINK_BASE.replace(/\/$/, '')}/${code}` : null);
+/** ABCD-2345: in groups of four, so it is easy to read out. */
+export const spacedCode = (code) => (code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code);
 
-/** The member's personal invite code, created the first time they ask for it. */
-export async function memberInvite(userId) {
+/** INVITE_LINK_BASE, or this server's own page (invitePage.routes.js). */
+const inviteLink = (code) => `${(env.INVITE_LINK_BASE || `${env.PUBLIC_BASE_URL.replace(/\/$/, '')}/i`).replace(/\/$/, '')}/${code}`;
+
+/** Uses matter only for early access: with city gating off, anyone can join, so a member's code never runs out. */
+const usedUp = (row, gated) => (row.kind === 'cohort' || gated) && row.used_count >= row.max_uses;
+
+/** The member's personal invite code, created the first time they ask for it, and what sharing it brings. */
+export async function memberInvite(user) {
+  const userId = user.user_id;
+  const s = await getSettings();
   let row = await prisma.tbl_invite_code.findFirst({ where: { owner_user_id: userId, kind: 'member' } });
   if (!row) {
-    const s = await getSettings();
     for (let attempt = 0; !row && attempt < 5; attempt++) {
       try {
         row = await prisma.tbl_invite_code.create({ data: { code: newCode(), kind: 'member', owner_user_id: userId, max_uses: s['growth.member_invites'] } });
@@ -128,7 +138,19 @@ export async function memberInvite(userId) {
       }
     }
   }
-  return { code: row.code, link: inviteLink(row.code), usesLeft: Math.max(0, row.max_uses - row.used_count), used: row.used_count, active: row.is_activated };
+  const [{ gated, allowed }, redeemed, earn] = await Promise.all([accessFor(userId), prisma.tbl_invite_redemption.count({ where: { user_id: userId } }), inviteEarnings(userId, s)]);
+  return {
+    code: row.code,
+    link: inviteLink(row.code),
+    // Apps from before unlimited codes read only `usesLeft`, and stop sharing at 0.
+    usesLeft: gated ? Math.max(0, row.max_uses - row.used_count) : Math.max(1, row.max_uses),
+    unlimited: !gated,
+    used: row.used_count,
+    active: row.is_activated,
+    earn,
+    // Whether entering someone else's code still does anything for this member.
+    canEnter: !redeemed && (!allowed || user.created_date > new Date(Date.now() - NEW_MEMBER_DAYS * 86_400_000)),
+  };
 }
 
 /** Redeem once per member. Every failure gives the same answer, so codes can't be probed. */
@@ -141,20 +163,23 @@ export async function redeemInvite(user, rawCode, req) {
   const code = normalizeCode(rawCode);
   const row = await prisma.tbl_invite_code.findUnique({ where: { code } });
   const now = new Date();
-  if (!row || !row.is_activated || row.owner_user_id === user.user_id || (row.expires_at && row.expires_at <= now) || row.used_count >= row.max_uses) throw invalid();
+  const gated = await isGated();
+  if (!row || !row.is_activated || row.owner_user_id === user.user_id || (row.expires_at && row.expires_at <= now) || usedUp(row, gated)) throw invalid();
   if (row.city_id) {
     const entry = await prisma.tbl_city_waitlist.findUnique({ where: { user_id: user.user_id } });
     if (entry && entry.city_id !== row.city_id) throw badRequest('GROWTH_INVITE_WRONG_CITY', 'This invite is for another city');
   }
   await prisma.$transaction(async (tx) => {
     // Counted atomically so two people can't both take a code's last use.
-    const taken = await tx.tbl_invite_code.updateMany({ where: { code_id: row.code_id, used_count: { lt: row.max_uses } }, data: { used_count: { increment: 1 } } });
+    const taken = await tx.tbl_invite_code.updateMany({ where: { code_id: row.code_id, ...(row.kind === 'cohort' || gated ? { used_count: { lt: row.max_uses } } : {}) }, data: { used_count: { increment: 1 } } });
     if (!taken.count) throw invalid();
     await tx.tbl_invite_redemption.create({ data: { user_id: user.user_id, code_id: row.code_id } });
     await audit({ actorType: 'user', actorId: user.user_id, action: 'growth.invite_redeemed', objectType: 'invite_code', objectId: row.code_id, metadata: { kind: row.kind }, req }, tx);
   });
   if (row.owner_user_id) {
-    await notify(row.owner_user_id, { category: 'account', title: 'Your invite was used', body: 'Someone joined Zuneio with your invite. Thank you!', deepLink: 'zuneio://invite' });
+    const s = await getSettings();
+    const next = rewardsAvailable(s) && s['rewards.invite_points'] ? `You get ${s['rewards.invite_points']} points once they’ve settled in.` : 'Thank you!';
+    await notify(row.owner_user_id, { category: 'account', title: 'Your invite was used', body: `Someone joined Zuneio with your invite. ${next}`, deepLink: 'zuneio://invite' });
   }
   return growthStatus(user.user_id);
 }

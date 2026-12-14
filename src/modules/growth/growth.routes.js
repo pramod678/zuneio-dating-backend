@@ -14,14 +14,19 @@ growthRouter.get('/status', async (req, res) => {
 });
 
 growthRouter.get('/invite', async (req, res) => {
-  ok(res, await growth.memberInvite(req.user.user_id));
+  ok(res, await growth.memberInvite(req.user));
 });
 
-growthRouter.post('/invites/redeem', async (req, res) => {
+async function redeem(req, res) {
   const s = await getSettings();
   const { code } = parse(z.object({ code: z.string().trim().min(4).max(s['growth.invite_code_max']) }), req.body);
   ok(res, await growth.redeemInvite(req.user, code, req));
-});
+}
+growthRouter.post('/invites/redeem', redeem);
+
+/** People still signing up can enter a friend's code; everyone else goes on to growthRouter and its checks. */
+export const growthSignupRouter = Router();
+growthSignupRouter.post('/invites/redeem', (req, res, next) => (req.user.account_status === 'onboarding' ? redeem(req, res) : next()));
 
 /** Public: where Zuneio is open or taking waitlist sign-ups. No member counts are exposed. */
 export async function publicCities(req, res) {
