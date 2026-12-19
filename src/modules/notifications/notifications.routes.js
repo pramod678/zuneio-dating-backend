@@ -115,7 +115,7 @@ deviceTokenRouter.post('/', async (req, res) => {
   await prisma.tbl_device_token.upsert({
     where: { token: b.token },
     create: { token: b.token, platform: b.platform, device_id: b.deviceId, user_id: req.user.user_id },
-    update: { user_id: req.user.user_id, last_seen_at: new Date(), platform: b.platform },
+    update: { user_id: req.user.user_id, last_seen_at: new Date(), platform: b.platform, ...(b.deviceId && { device_id: b.deviceId }) },
   });
   ok(res, { registered: true });
 });

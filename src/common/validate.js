@@ -19,6 +19,18 @@ export const idParam = z
   .union([z.string().regex(/^\d{1,19}$/), z.number().int().positive()])
   .transform((v) => BigInt(v));
 
+/** Null is tried first: a date would otherwise read it as 1 January 1970. */
+export const orNull = (schema) => z.union([z.null(), schema]);
+
+/** A page outside Zuneio that members are sent to. */
+export const httpsUrl = z.string().trim().max(500).refine((v) => {
+  try {
+    return new URL(v).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}, 'use a full address that starts with https://');
+
 /** Default page size for every paginated list (cursor and skip/limit) when the client sends no limit. */
 export const DEFAULT_PAGE_SIZE = 10;
 

@@ -16,7 +16,7 @@ export const plain = (value, max) =>
 const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Paragraphs (and at most one button) as both a text and an HTML email. */
-function email(subject, parts) {
+export function mail(subject, parts) {
   const text = parts.map((p) => (typeof p === 'string' ? p : `${p.label}: ${p.url}`)).join('\n\n');
   const html = parts
     .map((p) =>
@@ -41,7 +41,7 @@ export function planLine({ activity, startsAt, place, utcOffsetMinutes }) {
 }
 
 export const inviteMail = ({ member, contact, token }) =>
-  email(`${member} chose you as a safety contact`, [
+  mail(`${member} chose you as a safety contact`, [
     `Hi ${contact},`,
     `${member} uses Zuneio, a dating app, and chose you as the person to tell if they don't check in after a date.`,
     `If you say yes, we email you only when ${member} asks for help or misses a check-in. The email says when and where the date was planned.`,
@@ -50,7 +50,7 @@ export const inviteMail = ({ member, contact, token }) =>
   ]);
 
 export const alertMail = ({ member, contact, token, plan, asked }) =>
-  email(asked ? `${member} asked for help` : `Please check on ${member}`, [
+  mail(asked ? `${member} asked for help` : `Please check on ${member}`, [
     `Hi ${contact},`,
     asked
       ? `${member} pressed “I need help” in Zuneio after a date and asked us to tell you.`
@@ -62,7 +62,7 @@ export const alertMail = ({ member, contact, token, plan, asked }) =>
   ]);
 
 export const allClearMail = ({ member, contact, token }) =>
-  email(`${member} is safe`, [
+  mail(`${member} is safe`, [
     `Hi ${contact},`,
     `${member} has now told us they're safe. You don't need to do anything.`,
     { label: 'Stop these emails', url: contactLink(token), quiet: true },

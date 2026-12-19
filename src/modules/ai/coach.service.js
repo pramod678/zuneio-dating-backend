@@ -33,7 +33,8 @@ async function chatFacts(me, now) {
   return { openChats: row.open_chats, newMatches: row.new_matches, waiting: row.waiting, readyForDate: row.ready };
 }
 
-export async function coachFor(me, now = new Date()) {
+/** The member's own numbers behind the advice. */
+export async function coachFacts(me, now = new Date()) {
   const since = new Date(now.getTime() - 30 * DAY_MS);
   const [s, user, likes30, likesWithNote30, quiz, chats] = await Promise.all([
     getSettings(),
@@ -46,7 +47,7 @@ export async function coachFor(me, now = new Date()) {
     ifMigrated(() => prisma.tbl_user_personality.count({ where: { user_id: me } }), 0),
     chatFacts(me, now),
   ]);
-  return coach({
+  return {
     photos: user._count.media,
     bioLength: [...(user.profile.bio ?? '')].length,
     prompts: user._count.prompt_answers,
@@ -58,5 +59,7 @@ export async function coachFor(me, now = new Date()) {
     likes30,
     likesWithNote30,
     ...chats,
-  });
+  };
 }
+
+export const coachFor = async (me, now) => coach(await coachFacts(me, now));

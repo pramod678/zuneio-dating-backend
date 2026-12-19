@@ -4,7 +4,7 @@ import { consume } from '../../common/rateLimit.js';
 import { ok } from '../../common/response.js';
 import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
-import { clearQuiz, compatibilityWith, quizFor, rateSuggestion, saveQuiz } from './compatibility.service.js';
+import { clearQuiz, compatibilityWith, quizFor, rateSuggestion, reportWith, saveQuiz } from './compatibility.service.js';
 import { ANSWER_MAX, ANSWER_MIN } from './personality.js';
 
 /** Mounted on /users next to the profile route. */
@@ -16,6 +16,13 @@ compatibilityRouter.get('/:id/compatibility', async (req, res) => {
   const id = parse(idParam, req.params.id);
   await consume(`compat:${me}`, s['discovery.profile_fetch_per_hour'], 3600, 'DISC_RATE_LIMITED', 'Take a short break and try again soon');
   ok(res, await compatibilityWith(me, id));
+});
+
+/** The same comparison in full, for plans that include it. */
+compatibilityRouter.get('/:id/compatibility/report', async (req, res) => {
+  const me = req.user.user_id;
+  await consume(`compat:report:${me}`, 60, 3600, 'DISC_RATE_LIMITED', 'Take a short break and try again soon');
+  ok(res, await reportWith(me, parse(idParam, req.params.id)));
 });
 
 /** "More like this" / "Less like this"; null clears it. */

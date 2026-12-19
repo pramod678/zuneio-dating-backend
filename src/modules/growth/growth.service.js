@@ -108,7 +108,7 @@ export async function growthStatus(userId) {
 
 // ─────────────────────────────────────────────── Invite codes
 
-function newCode(length = 8) {
+export function newCode(length = 8) {
   const bytes = crypto.randomBytes(length);
   return [...bytes].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
 }

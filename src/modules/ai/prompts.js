@@ -16,6 +16,9 @@ export const bioSchema = z.object({ suggestions: z.array(z.string()) });
 export const messagesSchema = z.object({ suggestions: z.array(z.string()) });
 export const datesSchema = z.object({ ideas: z.array(z.object({ title: z.string(), activity: z.enum(DATE_ACTIVITIES), tip: z.string(), why: z.string() })) });
 
+export const draftSchema = z.object({ notes: z.array(z.object({ tone: z.enum(['good', 'tip']), text: z.string() })), rewrites: z.array(z.string()) });
+export const companionSchema = z.object({ answer: z.array(z.string()), steps: z.array(z.string()) });
+
 // "<" is escaped so member text can't close the <data> tag.
 const data = (value) => `<data>\n${JSON.stringify(value, null, 1).replaceAll('<', '\\u003c')}\n</data>`;
 
@@ -41,4 +44,16 @@ export const datesPrompt = ({ mine, theirs }) => ({
   system: RULES,
   input: `Suggest four first-date ideas for two people who matched. Each is in a public place, or a video call, works in most cities and costs little. "why" says in under ten words which shared or stated interest it comes from; "tip" is one short practical sentence. At least one is low-key. Do not name real venues.\n\n${data({ myInterests: mine, theirInterests: theirs })}`,
   schema: datesSchema,
+});
+
+export const draftPrompt = ({ draft, shared, unanswered, theyAsked }) => ({
+  system: RULES,
+  input: `The member is about to send "draft" to someone they matched with. Say in one to three short notes what works ("good") and what would make it easier to answer ("tip"). Each note is one sentence, kind and concrete, about the message and never about the person. Then give up to two rewrites that keep their meaning, language and style. If it is already good, say so and give no rewrite.\n\n${data({ draft, inCommon: shared, messagesSinceTheirLast: unanswered, theyAskedAQuestion: theyAsked })}`,
+  schema: draftSchema,
+});
+
+export const companionPrompt = ({ question, facts }) => ({
+  system: RULES,
+  input: `The member asks for advice about dating. Answer in two or three short paragraphs of one or two sentences, then up to three practical steps. Be honest when nobody can know the answer, and don't judge. Never give medical, legal or financial advice, and never tell them to ignore a worry about their safety. If the question has nothing to do with dating, relationships or this app, say kindly that you only help with those.\n\n${data({ question, aboutTheirProfile: facts })}`,
+  schema: companionSchema,
 });

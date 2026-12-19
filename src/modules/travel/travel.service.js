@@ -110,12 +110,6 @@ export async function visitingOf(userIds) {
   return new Map(rows.map((r) => [r.user_id, cityByCode(r.city_code)?.name ?? 'another city']));
 }
 
-/** Whether any plan on offer (or the Free plan) includes travel mode, so the app knows to show it. */
-export async function travelOffered() {
-  const plans = await prisma.tbl_subscription_plan.findMany({ where: { is_activated: true }, select: { entitlements: true } });
-  return plans.some((p) => p.entitlements?.travelMode === true);
-}
-
 /** Scheduled: brings back members whose trips are over, even if they haven't opened the app. */
 export async function travelSweep(now = new Date()) {
   const over = await prisma.tbl_user_travel.findMany({ where: { ends_at: { lte: now } }, select: { user_id: true }, orderBy: { ends_at: 'asc' }, take: 500 });

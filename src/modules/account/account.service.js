@@ -14,9 +14,20 @@ import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { ownLifestyle } from '../masters/lookups.service.js';
 import { notify } from '../notifications/notifications.service.js';
 import { noteText } from '../discovery/likeNotes.js';
+import { filterForExport } from '../chat/messageFilter.js';
+import { scheduledForExport } from '../chat/scheduledMessages.service.js';
+import { collectionsForExport } from '../matches/collections.service.js';
 import { checkinForExport } from '../safety/dateCheckin.service.js';
+import { forgetPair, pairForExport } from '../pair/pair.service.js';
 import { tripView } from '../travel/travel.service.js';
+import { blurKeyOf } from '../privacy/photoBlur.js';
+import { privacyForExport } from '../privacy/privacy.service.js';
 import { contactView } from '../safety/trustedContact.js';
+import { vouchRecord } from '../vouches/vouches.service.js';
+import { storyRecord } from '../stories/stories.service.js';
+import { communityForExport, forgetCommunity } from '../community/community.data.js';
+import { forgetGroups, groupsForExport, leaveAllGroups } from '../groups/groups.service.js';
+import { leaveVoiceRooms } from '../groups/voice.service.js';
 import { consumeOtp, identifierField, normalizeIdentifier, requestOtp, riskSubject } from '../auth/auth.service.js';
 
 const DAY_MS = 86_400_000;
@@ -51,6 +62,7 @@ export async function deactivate(user, req) {
   if (user.account_status !== 'active') throw conflict('ACCOUNT_NOT_ACTIVE', 'Only an active account can be deactivated');
   await prisma.tbl_user_master.update({ where: { user_id: user.user_id }, data: { account_status: 'deactivated', discovery_eligible: false } });
   await endCallsForUser(user.user_id, 'closed');
+  await leaveVoiceRooms(user.user_id);
   await audit({ actorType: 'user', actorId: user.user_id, action: 'user.deactivated', req });
 }
 
@@ -106,6 +118,7 @@ export async function requestDeletion(user, { code, reason }, req) {
   });
   others.forEach((o) => disconnectSession(o.session_id));
   await endCallsForUser(user.user_id, 'closed');
+  await leaveVoiceRooms(user.user_id);
   await notify(user.user_id, {
     category: 'account',
     title: 'Account deletion scheduled',
@@ -141,6 +154,10 @@ export async function cancelDeletion(user, req) {
 export async function completeDeletion(requestId) {
   const s = await getSettings();
   const now = new Date();
+  const due = await prisma.tbl_user_deletion_request.findFirst({ where: { request_id: requestId, status: 'pending', legal_hold: false, due_at: { lte: now } } });
+  if (!due) return false;
+  // The others in their groups are told as if they had left.
+  await leaveAllGroups(due.user_id);
   const result = await prisma.$transaction(
     async (tx) => {
       const claimed = await tx.tbl_user_deletion_request.updateMany({
@@ -151,12 +168,15 @@ export async function completeDeletion(requestId) {
       const { user_id: uid } = await tx.tbl_user_deletion_request.findUnique({ where: { request_id: requestId } });
       const user = await tx.tbl_user_master.findUnique({ where: { user_id: uid } });
 
-      const [media, exports, selfies, matches, chatFiles] = await Promise.all([
-        tx.tbl_profile_media.findMany({ where: { user_id: uid }, select: { quarantine_key: true, public_key: true } }),
+      const [media, exports, selfies, matches, chatFiles, videos, stories, clubPosts] = await Promise.all([
+        tx.tbl_profile_media.findMany({ where: { user_id: uid }, select: { user_id: true, quarantine_key: true, public_key: true } }),
         tx.tbl_data_export.findMany({ where: { user_id: uid, storage_key: { not: null } }, select: { storage_key: true } }),
         tx.tbl_user_verification.findMany({ where: { user_id: uid, selfie_key: { not: null } }, select: { selfie_key: true } }),
         tx.tbl_match_master.findMany({ where: { status: 'active', OR: [{ user_low_id: uid }, { user_high_id: uid }] }, select: { match_id: true } }),
         tx.tbl_message_attachment.findMany({ where: { uploader_user_id: uid }, select: { quarantine_key: true, storage_key: true } }),
+        tx.tbl_chat_video.findMany({ where: { uploader_user_id: uid }, select: { quarantine_key: true, storage_key: true } }),
+        tx.tbl_story.findMany({ where: { user_id: uid }, select: { quarantine_key: true, storage_key: true } }),
+        tx.tbl_club_post.findMany({ where: { user_id: uid }, select: { quarantine_key: true, storage_key: true } }),
       ]);
       const matchIds = matches.map((m) => m.match_id);
       await tx.tbl_match_master.updateMany({ where: { match_id: { in: matchIds } }, data: { status: 'unmatched', unmatched_at: now, unmatched_by: uid } });
@@ -166,6 +186,9 @@ export async function completeDeletion(requestId) {
       await tx.tbl_message.deleteMany({ where: { sender_user_id: uid } });
       // Photos and voice notes they sent (copies attached to reports stay as evidence), and their reactions.
       await tx.tbl_message_attachment.deleteMany({ where: { uploader_user_id: uid } });
+      await tx.tbl_chat_video.deleteMany({ where: { uploader_user_id: uid } });
+      await tx.tbl_story.deleteMany({ where: mine });
+      await tx.tbl_story_view.deleteMany({ where: { viewer_user_id: uid } });
       await tx.tbl_message_reaction.deleteMany({ where: mine });
       // Call records name both members; the other member's chat keeps a plain "Voice call" entry.
       await tx.tbl_call.deleteMany({ where: { OR: [{ caller_user_id: uid }, { callee_user_id: uid }] } });
@@ -177,11 +200,26 @@ export async function completeDeletion(requestId) {
       await tx.tbl_user_location_cell.deleteMany({ where: mine });
       await tx.tbl_user_travel.deleteMany({ where: mine });
       await tx.tbl_reward_entry.deleteMany({ where: mine });
+      await tx.tbl_scheduled_message.deleteMany({ where: { sender_user_id: uid } });
+      await tx.tbl_message_filter.deleteMany({ where: mine });
+      await tx.tbl_match_collection.deleteMany({ where: mine });
+      await tx.tbl_boost_schedule.deleteMany({ where: mine });
+      await tx.tbl_privacy_setting.deleteMany({ where: mine });
+      await tx.tbl_profile_theme.deleteMany({ where: mine });
+      await tx.tbl_friend_vouch.deleteMany({ where: mine });
+      await tx.tbl_mystery_pick.deleteMany({ where: { OR: [mine, { other_user_id: uid }] } });
+      // What was spent on each gift stays for the totals, without who sent it.
+      await tx.tbl_gift_sent.updateMany({ where: { sender_user_id: uid }, data: { sender_user_id: null } });
+      await tx.tbl_profile_visit.deleteMany({ where: { OR: [{ owner_user_id: uid }, { viewer_user_id: uid }] } });
+      await forgetPair(tx, uid);
+      await forgetGroups(tx, uid);
+      await forgetCommunity(tx, uid);
       await tx.tbl_city_waitlist.deleteMany({ where: mine });
       // Only the outcome would remain, and the account is going: verification rows go too.
       await tx.tbl_user_verification.deleteMany({ where: mine });
       // Unused credits and boosts go; transactions and subscriptions stay as financial records (tax, refunds).
       await tx.tbl_user_boost.deleteMany({ where: mine });
+      await tx.tbl_profile_spotlight.deleteMany({ where: mine });
       await tx.tbl_user_credit.deleteMany({ where: mine });
       // A personal invite code stops working; codes others redeemed keep their redemption rows.
       await tx.tbl_invite_code.updateMany({ where: { owner_user_id: uid }, data: { is_activated: false, owner_user_id: null } });
@@ -220,7 +258,7 @@ export async function completeDeletion(requestId) {
         data: { phone_e164: null, email: null, account_status: 'deleted', is_deleted: true, discovery_eligible: false, photo_verified_at: null, deleted_by: uid, last_active_at: null },
       });
       await audit({ actorType: 'system', action: 'user.deleted', objectType: 'user', objectId: uid, metadata: { requestId: requestId.toString() } }, tx);
-      return { uid, matchIds, keys: [...media.flatMap((m) => [m.quarantine_key, m.public_key]), ...chatFiles.flatMap((f) => [f.quarantine_key, f.storage_key]), ...exports.map((e) => e.storage_key), ...selfies.flatMap((v) => [v.selfie_key, `${v.selfie_key}.jpg`])].filter(Boolean) };
+      return { uid, matchIds, keys: [...media.flatMap((m) => [m.quarantine_key, m.public_key, m.public_key && blurKeyOf(m)]), ...[...chatFiles, ...videos, ...stories, ...clubPosts].flatMap((f) => [f.quarantine_key, f.storage_key]), ...exports.map((e) => e.storage_key), ...selfies.flatMap((v) => [v.selfie_key, `${v.selfie_key}.jpg`])].filter(Boolean) };
     },
     { timeout: 30_000 },
   );
@@ -361,6 +399,18 @@ export async function collectPersonalData(userId) {
       date_checkins: { orderBy: { checkin_id: 'asc' } },
       travel: true,
       reward_entries: { orderBy: { entry_id: 'asc' } },
+      scheduled_messages: { orderBy: { scheduled_id: 'asc' } },
+      message_filter: true,
+      match_collections: { include: { items: true }, orderBy: { collection_id: 'asc' } },
+      boost_schedules: { orderBy: { schedule_id: 'asc' } },
+      privacy_setting: true,
+      profile_theme: true,
+      vouches: { orderBy: { vouch_id: 'asc' } },
+      stories: { where: { status: 'live' }, orderBy: { story_id: 'asc' } },
+      mystery_picks: { orderBy: { pick_id: 'asc' } },
+      spotlights: { orderBy: { spotlight_id: 'asc' } },
+      gifts_sent: { include: { gift: { select: { name: true } } }, orderBy: { sent_id: 'asc' } },
+      visits_made: { orderBy: { visit_day: 'asc' }, take: 5000 },
     },
   });
   const matches = await prisma.tbl_match_master.findMany({
@@ -370,6 +420,9 @@ export async function collectPersonalData(userId) {
   });
   const sent = await prisma.tbl_message.findMany({ where: { sender_user_id: userId, is_deleted: false, call_id: null }, orderBy: { message_id: 'asc' } });
   const calls = await callsForExport(userId);
+  const pair = await pairForExport(userId);
+  const groups = await groupsForExport(userId);
+  const community = await communityForExport(userId);
   const other = (m) => (m.user_low_id === userId ? m.user_high_id : m.user_low_id);
   const p = u.profile;
 
@@ -435,12 +488,30 @@ export async function collectPersonalData(userId) {
     ideasRequested: u.ai_usage.map((r) => ({ feature: r.feature, madeBy: r.engine, at: r.created_date })),
     trip: tripView(u.travel),
     rewardPoints: u.reward_entries.map((r) => ({ for: r.entry_key.replace(/^invite:.*/, 'invited a friend'), points: r.points, at: r.created_date })),
+    scheduledMessages: scheduledForExport(u.scheduled_messages),
+    messageFilter: filterForExport(u.message_filter),
+    matchCollections: collectionsForExport(u.match_collections),
+    scheduledBoosts: u.boost_schedules.map((b) => ({ startAt: b.start_at, status: b.status })),
+    privacyChoices: privacyForExport(u.privacy_setting),
+    profileTheme: u.profile_theme?.theme_key ?? null,
+    wordsFromFriends: u.vouches.map(vouchRecord),
+    // Only those still up: a story and its photo are deleted when it is over.
+    stories: u.stories.map(storyRecord),
+    // Who it was isn't said, as in the app.
+    mysteryMatches: u.mystery_picks.map((x) => ({ day: x.pick_day.toISOString().slice(0, 10), answer: x.choice })),
+    spotlights: u.spotlights.map((x) => ({ startedAt: x.started_at, endedAt: x.ends_at })),
+    giftsSent: u.gifts_sent.map((g) => ({ gift: g.gift.name, credits: g.cost, at: g.created_date })),
+    // Profiles this member opened. Who opened theirs is those members' own data; the app shows what they agreed to share.
+    profilesOpened: u.visits_made.map((v) => ({ memberId: v.owner_user_id.toString(), day: v.visit_day.toISOString().slice(0, 10), shared: v.shared })),
+    sharedWithMatches: pair,
+    friendsAndGroups: groups,
+    clubsAndEvents: community,
     safetyContact: contactView(u.trusted_contact),
     dateCheckins: u.date_checkins.map(checkinForExport),
     passes: u.passes_sent.map((x) => ({ memberId: x.target_user_id.toString(), at: x.created_date })),
     matches: matches.map((m) => ({ matchId: m.match_id.toString(), memberId: other(m).toString(), status: m.status, matchedAt: m.matched_at, endedAt: m.unmatched_at })),
     // Photos and voice notes are listed by kind; their files can be saved from the chat.
-    messagesSent: sent.map((m) => ({ conversationId: m.conversation_id.toString(), sentAt: m.created_date, kind: m.kind, text: decryptBody(m) || null, ...(m.gif ? { gif: m.gif.url } : {}) })),
+    messagesSent: sent.map((m) => ({ conversationId: m.conversation_id.toString(), sentAt: m.created_date, kind: m.kind, text: decryptBody(m) || null, ...(m.gif?.url ? { gif: m.gif.url } : {}) })),
     // Who called whom, when and for how long. Calls themselves are never recorded.
     calls,
     blocked: u.blocks_made.map((b) => ({ memberId: b.blocked_user_id.toString(), at: b.created_date })),
@@ -460,10 +531,10 @@ export async function collectPersonalData(userId) {
       messages: t.messages.map((m) => ({ from: m.author_type === 'user' ? 'you' : 'Zuneio support', text: m.body, at: m.created_date })),
     })),
     deletionRequests: u.deletion_requests.map((r) => ({ status: r.status, requestedAt: r.created_date, dueAt: r.due_at, cancelledAt: r.cancelled_at })),
-    // Selfies are deleted after each decision; only the outcome is kept.
     subscriptions: u.subscriptions.map((x) => ({ plan: x.plan.name, store: x.platform, status: x.status, startedAt: x.started_at, expiresAt: x.expires_at, renews: x.will_renew })),
     purchases: u.transactions.map((t) => ({ product: t.product.store_product_id, store: t.platform, kind: t.kind, status: t.status, at: t.purchased_at })),
-    photoVerification: u.verifications.map((v) => ({ status: v.status, pose: v.pose_code, submittedAt: v.submitted_at, decidedAt: v.decided_at, reason: v.decision_reason })),
+    // Selfies are deleted after each decision. What stays is the outcome and, while the badge lasts, a face template.
+    photoVerification: u.verifications.map((v) => ({ status: v.status, faceTemplateKept: Boolean(v.provider_ref?.includes('"template"')), pose: v.pose_code, submittedAt: v.submitted_at, decidedAt: v.decided_at, reason: v.decision_reason })),
   };
 }
 

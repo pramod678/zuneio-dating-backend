@@ -7,10 +7,13 @@ import { consume } from '../../common/rateLimit.js';
 import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { publicProfile, PUBLIC_PROFILE_INCLUDE, photoUrl } from '../profiles/profile.serializer.js';
-import { visitingOf } from '../travel/travel.service.js';
+import { profileExtras } from '../profiles/profileExtras.js';
+import { superMatchesAmong } from './superMatch.js';
 import { ageFromDob } from '../profiles/profile.helpers.js';
 import { isBlockedEitherWay, scanRequired, visibleUserWhere } from '../discovery/discovery.service.js';
+import { collectionsOf, inCollectionWhere } from './collections.service.js';
 import { announceClosed } from '../chat/chat.events.js';
+import { afterUnmatch } from '../groups/groups.service.js';
 
 export const matchesRouter = Router();
 
@@ -25,18 +28,24 @@ const cardUser = {
 
 matchesRouter.get('/', async (req, res) => {
   const me = req.user.user_id;
-  const { cursor, limit } = parse(cursorQuery, req.query);
+  const { cursor, limit, collectionId } = parse(cursorQuery.extend({ collectionId: idParam.optional() }), req.query);
+  const inCollection = collectionId ? await inCollectionWhere(me, collectionId) : {};
   const rows = await prisma.tbl_match_master.findMany({
     where: {
       status: 'active',
       OR: [{ user_low_id: me }, { user_high_id: me }],
       ...(cursor ? { match_id: { lt: BigInt(cursor) } } : {}),
+      ...inCollection,
     },
     include: { user_low: cardUser, user_high: cardUser, conversation: true },
     orderBy: { match_id: 'desc' },
     take: limit + 1,
   });
   const page = pageOf(rows, limit, (m) => m.match_id);
+  const [collections, superMatches] = await Promise.all([
+    collectionsOf(me, page.items.map((m) => m.match_id)),
+    superMatchesAmong(me, page.items.map((m) => otherOf(m, me).user_id), await getSettings()),
+  ]);
   ok(res, {
     nextCursor: page.nextCursor,
     items: page.items
@@ -47,6 +56,10 @@ matchesRouter.get('/', async (req, res) => {
         matchId: m.match_id.toString(),
         conversationId: m.conversation?.conversation_id.toString() ?? null,
         matchedAt: m.matched_at,
+        // The member's own lists this match is in (/me/collections).
+        collectionIds: collections.get(m.match_id) ?? [],
+        // Both used a Super Like.
+        superMatch: superMatches.has(other.user_id),
         user: {
           userId: other.user_id.toString(),
           displayName: other.profile.display_name,
@@ -74,6 +87,7 @@ matchesRouter.post('/:id/unmatch', async (req, res) => {
   ]);
   await audit({ actorType: 'user', actorId: me, action: 'match.unmatched', objectType: 'match', objectId: id });
   await announceClosed(id);
+  await afterUnmatch(me, match.user_low_id === me ? match.user_high_id : match.user_low_id);
   ok(res, { unmatched: true });
 });
 
@@ -97,5 +111,5 @@ usersRouter.get('/:id/profile', async (req, res) => {
   if (!user) throw notFound();
 
   const mine = await prisma.tbl_user_interest.findMany({ where: { user_id: me }, select: { interest_id: true } });
-  ok(res, publicProfile(user, { viewerInterestIds: new Set(mine.map((i) => i.interest_id)), visiting: (await visitingOf([id])).get(id) }));
+  ok(res, publicProfile(user, { viewerInterestIds: new Set(mine.map((i) => i.interest_id)), ...(await profileExtras(me, [user]))(id) }));
 });

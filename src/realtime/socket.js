@@ -18,6 +18,7 @@ import { restrictionOf, verifyMemberToken } from '../middleware/auth.js';
  *   date:updated       { conversationId, messageId, date }   a "Plan a date" card was answered or called off
  *   call:incoming / call:ringing / call:accepted / call:answered_elsewhere / call:ended / call:signal
  *                      see modules/calls/calls.service.js
+ *   voice:state / voice:signal   see modules/groups/voice.service.js
  *
  * Rooms: user:<id> (every device of a member) and session:<id> (one device), so logout and
  * remote sign-out can drop exactly the affected connections on every API instance.

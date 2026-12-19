@@ -23,12 +23,12 @@ export const PART_LABELS = {
   languages: 'Languages',
 };
 
-const HIGH = 65;
-const LOW = 35;
+export const HIGH = 65;
+export const LOW = 35;
 
 // Ordered lists: the further apart two answers are, the lower the score. A value an admin added later has
 // no place in the order, so it only counts when both members chose the same one.
-const HABITS = {
+export const HABITS = {
   drinking: ['never', 'rarely', 'socially', 'often'],
   smoking: ['never', 'quitting', 'socially', 'regularly'],
   exercise: ['never', 'sometimes', 'often', 'daily'],
@@ -129,7 +129,7 @@ export function labelFor(score) {
  * languages: [{ code, label }] }. Returns { score, label, parts, reasons, talkAbout }; `score` and `label` are null
  * when the two profiles share too little information.
  */
-export function compatibility(a, b) {
+export function compatibility(a, b, { withWeights = false } = {}) {
   const found = {
     interests: interestsPart(a, b),
     personality: personalityFit(a.traits, b.traits),
@@ -140,7 +140,7 @@ export function compatibility(a, b) {
   const parts = Object.entries(found).filter(([, p]) => p);
   const weight = parts.reduce((sum, [key]) => sum + WEIGHTS[key], 0);
   const view = {
-    parts: parts.map(([key, p]) => ({ key, label: PART_LABELS[key], score: Math.round(p.score), detail: p.detail })),
+    parts: parts.map(([key, p]) => ({ key, label: PART_LABELS[key], score: Math.round(p.score), detail: p.detail, ...(withWeights ? { weight: Math.round((WEIGHTS[key] / weight) * 100) } : {}) })),
     reasons: parts.flatMap(([, p]) => p.reasons).slice(0, 5),
     talkAbout: [...new Set(parts.flatMap(([, p]) => p.talkAbout ?? []))].slice(0, 3),
   };

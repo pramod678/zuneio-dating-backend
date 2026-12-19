@@ -51,8 +51,8 @@ authRouter.post('/register', async (req, res) => {
 });
 
 authRouter.post('/token/refresh', async (req, res) => {
-  const { refreshToken } = parse(z.object({ refreshToken: z.string().min(10) }), req.body);
-  ok(res, await auth.refresh({ refreshToken, ip: req.ip }));
+  const { refreshToken, deviceId } = parse(z.object({ refreshToken: z.string().min(10), deviceId: z.string().max(128).optional() }), req.body);
+  ok(res, await auth.refresh({ refreshToken, deviceId, ip: req.ip }));
 });
 
 authRouter.post('/logout', authenticate, async (req, res) => {

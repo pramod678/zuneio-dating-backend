@@ -9,6 +9,7 @@ import { hasPermission, requirePermission } from '../../../middleware/adminAuth.
 import { restrictionOf } from '../../../middleware/auth.js';
 import { storage } from '../../../providers/index.js';
 import { ageFromDob } from '../../profiles/profile.helpers.js';
+import { vouchesForStaff } from '../../vouches/vouches.service.js';
 import { publicLifestyle } from '../../masters/lookups.service.js';
 import { decideBan, issueEnforcement, revokeEnforcement } from '../enforcement.service.js';
 import { enforcementBody, enforcementView, mask } from '../admin.shared.js';
@@ -115,6 +116,7 @@ membersRouter.get('/users/:id', requirePermission('users.view'), async (req, res
     interests: u.interests.map((i) => i.interest.name),
     lifestyle: publicLifestyle(u.lookups),
     prompts: u.prompt_answers.map((a) => ({ promptId: a.prompt_id.toString(), prompt: a.prompt.prompt_text, answer: a.answer_text, status: a.moderation_status })),
+    vouches: await vouchesForStaff(id),
     media: u.media.map((m) => ({
       id: m.media_id.toString(),
       status: m.moderation_status,

@@ -26,12 +26,12 @@ const LINK_SECONDS = 3600;
  * Photos and voice notes unlock once the other member has replied at least once, so nobody gets
  * media from someone they never answered. GIFs and text are always allowed.
  */
-export async function assertMediaAllowed(conversationId, other, s) {
+export async function assertMediaAllowed(conversationId, other, s, what = 'photos and voice messages') {
   if (!s['messages.media_after_reply']) return;
   const replied = await prisma.tbl_message.count({ where: { conversation_id: conversationId, sender_user_id: other.user_id, is_deleted: false, call_id: null } });
   if (!replied) {
     const name = other.profile?.display_name ?? 'they';
-    throw forbidden('MSG_MEDIA_AFTER_REPLY', `You can send photos and voice messages once ${name} has replied.`);
+    throw forbidden('MSG_MEDIA_AFTER_REPLY', `You can send ${what} once ${name} has replied.`);
   }
 }
 

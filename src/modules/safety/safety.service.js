@@ -12,6 +12,12 @@ import { appealEligibility, memberAppealView } from '../appeals/appeals.service.
 import { decryptBody } from '../chat/message.codec.js';
 import { announceClosed } from '../chat/chat.events.js';
 import { callEvidence } from '../calls/calls.service.js';
+import { sharedEvidence } from '../pair/pair.service.js';
+import { afterBlock } from '../groups/groups.service.js';
+import { groupEvidence } from '../groups/groupMessages.service.js';
+import { isStoryReply, isVideo, VIDEO_TEXT } from '../chat/chat.cards.js';
+import { storyEvidence } from '../stories/stories.service.js';
+import { commentEvidence, postEvidence } from '../community/posts.service.js';
 
 /** Proposed review targets per priority (SRS §3.5 "Suggested moderation service levels"). */
 const SLA_HOURS = { 0: 0, 1: 4, 2: 24, 3: 72 };
@@ -41,6 +47,7 @@ export async function blockUser(blockerId, blockedId) {
     return existing;
   });
   if (match) await announceClosed(match.match_id);
+  await afterBlock(blockerId, blockedId);
   return { blocked: true };
 }
 
@@ -77,8 +84,8 @@ async function messageEvidence(reporterId, reportedId, messageRef) {
     take: 4,
     include: { attachment: true },
   });
-  // A reported photo or voice note is copied for moderators, so it survives the sender deleting it.
-  const media = await evidenceMedia(message.attachment);
+  // A reported photo, voice note or video is copied for moderators, so it survives the sender deleting it.
+  const media = await evidenceMedia(isVideo(message) ? { kind: 'video', status: 'ready', storage_key: message.gif.video.key, mime_type: 'video/mp4' } : message.attachment);
   return [...earlier.reverse(), message].map((m) => ({
     messageId: m.message_id.toString(),
     from: m.sender_user_id === reportedId ? 'reported' : 'reporter',
@@ -90,7 +97,9 @@ async function messageEvidence(reporterId, reportedId, messageRef) {
 }
 
 function evidenceText(m) {
+  if (isVideo(m)) return `[${VIDEO_TEXT}]`;
   const text = decryptBody(m) || null;
+  if (isStoryReply(m)) return `[Answer to a story] ${text ?? ''}`.trim();
   switch (m.kind) {
     case 'photo':
       return text ? `[Photo] ${text}` : '[Photo]';
@@ -105,7 +114,7 @@ function evidenceText(m) {
 
 async function evidenceMedia(att) {
   if (!att?.storage_key || att.status !== 'ready') return null;
-  const key = `evidence/${crypto.randomUUID()}${att.kind === 'photo' ? '.jpg' : '.m4a'}`;
+  const key = `evidence/${crypto.randomUUID()}${{ photo: '.jpg', voice: '.m4a', video: '.mp4' }[att.kind]}`;
   try {
     await storage.write(key, await storage.read(att.storage_key));
   } catch {
@@ -117,7 +126,7 @@ async function evidenceMedia(att) {
 /**
  * FR-SAFE-01/06: creates a report with a reference ID and routes it to the moderation
  * queue. Reports against a subject with an open case are merged into that case, and a
- * reporter's duplicate reports against the same target are de-duplicated (SRS §7.2).
+ * reporter's duplicate reports about the same thing are de-duplicated (SRS §7.2).
  */
 export async function createReport(reporterId, input, idempotencyKey) {
   const s = await getSettings();
@@ -140,10 +149,26 @@ export async function createReport(reporterId, input, idempotencyKey) {
       ? await messageEvidence(reporterId, reportedId, input.contentRef)
       : input.contentType === 'call'
         ? await callEvidence(reporterId, reportedId, input.contentRef)
-        : null;
+        : input.contentType === 'shared'
+          ? await sharedEvidence(reporterId, reportedId, input.contentRef)
+          : input.contentType === 'group'
+            ? await groupEvidence(reporterId, reportedId, input.contentRef)
+            : input.contentType === 'story'
+              ? await storyEvidence(reporterId, reportedId, input.contentRef)
+              : input.contentType === 'post'
+                ? await postEvidence(reporterId, reportedId, input.contentRef)
+                : input.contentType === 'comment'
+                  ? await commentEvidence(reporterId, reportedId, input.contentRef)
+                  : null;
 
+  // Another message, photo or story by the same member is new evidence, so it joins the open case.
   const duplicate = await prisma.tbl_user_report.findFirst({
-    where: { reporter_user_id: reporterId, reported_user_id: reportedId, case: { status: { in: OPEN_CASE_STATUSES } } },
+    where: {
+      reporter_user_id: reporterId,
+      reported_user_id: reportedId,
+      case: { status: { in: OPEN_CASE_STATUSES } },
+      ...(evidence ? { content_type: input.contentType, content_ref: input.contentRef } : {}),
+    },
     orderBy: { report_id: 'desc' },
   });
   if (duplicate) return { referenceCode: duplicate.reference_code, merged: true, duplicate: true };

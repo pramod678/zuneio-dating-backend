@@ -14,15 +14,19 @@ export const callsRouter = Router();
 const startBody = z.object({ conversationId: idParam, media: z.enum(['audio', 'video']) });
 const endBody = z.object({ reason: z.enum(['hangup', 'failed']).default('hangup') });
 const sdp = z.string().min(1).max(30_000);
+/** What two phones send each other to connect, in a call or a group's voice room. */
 const candidate = z.object({
   candidate: z.string().min(1).max(1000),
   sdpMid: z.string().max(64).nullish(),
   sdpMLineIndex: z.number().int().min(0).max(64).nullish(),
 });
-const signalBody = z.discriminatedUnion('type', [
+export const connectSignals = [
   z.object({ type: z.literal('offer'), sdp }),
   z.object({ type: z.literal('answer'), sdp }),
   z.object({ type: z.literal('candidates'), candidates: z.array(candidate).min(1).max(30) }),
+];
+const signalBody = z.discriminatedUnion('type', [
+  ...connectSignals,
   z.object({ type: z.literal('state'), micOn: z.boolean(), cameraOn: z.boolean() }),
 ]);
 

@@ -6,6 +6,7 @@ import { getSettings } from '../../common/settings.js';
 import { aiProvider, errorReporter } from '../../providers/index.js';
 import { isGranted } from '../account/consents.service.js';
 import { analyzeMessage } from '../chat/chat.safety.js';
+import { isVideo } from '../chat/chat.cards.js';
 import { decryptBody } from '../chat/message.codec.js';
 import { PUBLIC_PROFILE_INCLUDE } from '../profiles/profile.serializer.js';
 import { bioPrompt, datesPrompt, openerPrompt, replyPrompt } from './prompts.js';
@@ -41,7 +42,7 @@ async function mayUseProvider(provider, subjects, s) {
 
 const record = (row) => prisma.tbl_ai_usage.create({ data: row }).catch((err) => logger.error({ err }, 'usage could not be recorded'));
 
-async function start(userId) {
+export async function start(userId) {
   const s = await getSettings();
   if (s['ai.enabled'] !== 1) throw forbidden('AI_OFF', 'Ideas are switched off at the moment');
   await consume(`ai:day:${userId}`, s['ai.daily_requests'], 86_400, 'AI_DAILY_LIMIT', 'You’ve used all your ideas for today. Try again tomorrow.');
@@ -121,7 +122,7 @@ export async function writeBio(userId, { tone, note }, provider) {
 // ─────────────────────────────────────────────── In a chat
 
 /** The active match `matchId` seen from `me`: both profiles and what they share. */
-async function pairFor(me, matchId) {
+export async function pairFor(me, matchId) {
   const match = await prisma.tbl_match_master.findFirst({
     where: { match_id: matchId, status: 'active', OR: [{ user_low_id: me }, { user_high_id: me }] },
     include: { conversation: true },
@@ -145,7 +146,7 @@ export async function messageIdeas(userId, matchId, provider) {
     orderBy: { message_id: 'desc' },
     take: REPLY_CONTEXT,
   });
-  const recent = rows.reverse().map((m) => ({ mine: m.sender_user_id === userId, text: m.kind === 'text' ? decryptBody(m) : null, kind: m.kind, flags: m.safety_flags }));
+  const recent = rows.reverse().map((m) => ({ mine: m.sender_user_id === userId, text: m.kind === 'text' && !isVideo(m) ? decryptBody(m) : null, kind: isVideo(m) ? 'video' : m.kind, flags: m.safety_flags }));
   const fromThem = recent.filter((m) => !m.mine);
   const accept = (o) => {
     const suggestions = cleanLines(o.suggestions, max, 4);

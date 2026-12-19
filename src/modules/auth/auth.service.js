@@ -12,6 +12,7 @@ import { otpPrintedOnly, otpProvider } from '../../providers/index.js';
 import { ageFromDob } from '../profiles/profile.helpers.js';
 import { disconnectSession, disconnectUser } from '../../realtime/socket.js';
 import { verifyProviderToken } from './auth.social.js';
+import { announceNewDevice, isNewDevice } from './newDevice.js';
 
 // ─────────────────────────────────────────────────────────── Identifiers
 
@@ -138,8 +139,10 @@ async function signInVerified({ channel, identifier, device, ip, method }) {
   // An account whose sign-up stopped before its profile was saved goes through registration again
   // (date of birth + consent); register() then completes that account instead of creating a new one.
   if (user && !user.is_deleted && user.account_status !== 'deleted' && user.profile) {
+    const newDevice = await isNewDevice(user.user_id, device?.deviceId);
     const tokens = await issueSession(user.user_id, device, ip);
-    await audit({ actorType: 'user', actorId: user.user_id, action: 'auth.sign_in', metadata: { channel, method } });
+    await audit({ actorType: 'user', actorId: user.user_id, action: 'auth.sign_in', metadata: { channel, method, ...(newDevice && { newDevice }) } });
+    if (newDevice) await announceNewDevice(user, device);
     return { registrationRequired: false, ...tokens };
   }
 
@@ -281,7 +284,7 @@ export async function issueSession(userId, device = {}, ip) {
 }
 
 /** Rotating refresh tokens; presenting a revoked token signals theft and revokes every session. */
-export async function refresh({ refreshToken, ip }) {
+export async function refresh({ refreshToken, ip, deviceId }) {
   const session = await prisma.tbl_user_session.findUnique({ where: { refresh_token_hash: sha256(refreshToken) } });
   if (!session) throw unauthorized('AUTH_SESSION_REVOKED', 'Please sign in again');
 
@@ -313,7 +316,8 @@ export async function refresh({ refreshToken, ip }) {
       data: {
         user_id: session.user_id,
         refresh_token_hash: sha256(next),
-        device_id: session.device_id,
+        // Sessions from before the app said which device it is on learn it here.
+        device_id: session.device_id ?? deviceId ?? null,
         device_name: session.device_name,
         platform: session.platform,
         ip_address: ip ?? session.ip_address,
@@ -333,8 +337,12 @@ export async function revokeSession(userId, sessionId, reason) {
     where: { session_id: sessionId, user_id: userId, revoked_at: null },
     data: { revoked_at: new Date(), revoked_reason: reason },
   });
-  if (result.count === 1) disconnectSession(sessionId);
-  return result.count === 1;
+  if (result.count !== 1) return false;
+  disconnectSession(sessionId);
+  // A signed-out device must stop getting this member's notifications.
+  const { device_id: deviceId } = await prisma.tbl_user_session.findUnique({ where: { session_id: sessionId }, select: { device_id: true } });
+  if (deviceId) await prisma.tbl_device_token.deleteMany({ where: { user_id: userId, device_id: deviceId } });
+  return true;
 }
 
 export async function listSessions(userId, currentSessionId) {

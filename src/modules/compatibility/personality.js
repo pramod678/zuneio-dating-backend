@@ -15,30 +15,35 @@ export const SCALES = {
     high: 'You both love being around people',
     low: 'You both like quieter company',
     differ: 'How much socialising feels right',
+    ask: 'What does a perfect Saturday night look like for you?',
   },
   planning: {
     label: 'Planning',
     high: 'You both like a plan',
     low: 'You’re both spontaneous',
     differ: 'How far ahead to plan things',
+    ask: 'Are you a planner, or do you decide on the day?',
   },
   closeness: {
     label: 'Time together',
     high: 'You both like staying in touch every day',
     low: 'You both value your own space',
     differ: 'How much time to spend together',
+    ask: 'How often do you like to talk when you’re getting to know someone?',
   },
   openness: {
     label: 'New experiences',
     high: 'You both like trying new things',
     low: 'You both enjoy your familiar favourites',
     differ: 'New places or familiar ones',
+    ask: 'What’s the last new thing you tried, and would you do it again?',
   },
   directness: {
     label: 'Talking things through',
     high: 'You both say what’s on your mind',
     low: 'You both let small things go',
     differ: 'How to talk when something’s bothering you',
+    ask: 'When something bothers you, do you say it right away or sleep on it?',
   },
 };
 

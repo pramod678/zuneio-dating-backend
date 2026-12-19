@@ -17,7 +17,9 @@ import { assignCity } from '../growth/growth.service.js';
 import { hiddenFieldsOf, HIDEABLE_KEYS, setHiddenFields, visibilityView } from './visibility.js';
 import { advancedFiltersBody, filtersActive, filtersOf, filtersView, setFilters } from '../discovery/filters.js';
 import { requireFeature } from '../billing/billing.service.js';
-import { saveHomeCell, visitingOf } from '../travel/travel.service.js';
+import { saveHomeCell } from '../travel/travel.service.js';
+import { profileExtras } from './profileExtras.js';
+import { setTheme, themeSettings } from './themes.js';
 
 const GENDERS = ['woman', 'man', 'non_binary', 'other'];
 const INTENTS = ['dating', 'friendship', 'long_term', 'other'];
@@ -270,8 +272,17 @@ meRouter.post('/onboarding/complete', async (req, res) => {
 meRouter.get('/preview', async (req, res) => {
   const u = await prisma.tbl_user_master.findUnique({ where: { user_id: req.user.user_id }, include: PUBLIC_PROFILE_INCLUDE });
   if (!u.profile.display_name) throw forbidden('PROFILE_INCOMPLETE', 'Finish setting up your profile first');
-  const visiting = (await visitingOf([u.user_id])).get(u.user_id);
-  ok(res, { ...publicProfile(u, { distanceBand: 'Nearby', visiting }), hiddenFields: u.visibility?.hidden_fields ?? [] });
+  ok(res, { ...publicProfile(u, { distanceBand: 'Nearby', ...(await profileExtras(null, [u]))(u.user_id) }), hiddenFields: u.visibility?.hidden_fields ?? [] });
+});
+
+/** The colours of the member's profile and card. */
+meRouter.get('/profile-theme', async (req, res) => {
+  ok(res, await themeSettings(req.user.user_id));
+});
+
+meRouter.put('/profile-theme', async (req, res) => {
+  const { theme } = parse(z.object({ theme: z.string().max(30).nullable() }).strict(), req.body);
+  ok(res, await setTheme(req.user.user_id, theme));
 });
 
 /** Field-level visibility (FR-PROF-08). */

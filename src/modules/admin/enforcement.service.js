@@ -5,6 +5,8 @@ import { notify } from '../notifications/notifications.service.js';
 import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { disconnectUser } from '../../realtime/socket.js';
 import { endCallsForUser } from '../calls/calls.service.js';
+import { leaveAllGroups } from '../groups/groups.service.js';
+import { leaveVoiceRooms } from '../groups/voice.service.js';
 
 const TIMED = new Set(['temporary_restriction', 'suspension']);
 
@@ -31,7 +33,7 @@ export async function syncRestrictionFields(userId, db = prisma) {
   });
 }
 
-async function applyEffects(action, { mediaIds = [], promptIds = [] } = {}, tx) {
+async function applyEffects(action, { mediaIds = [], promptIds = [], vouchIds = [], storyIds = [], postIds = [], commentIds = [] } = {}, tx) {
   if (action.action_type === 'content_removal') {
     const media = await tx.tbl_profile_media.findMany({
       where: { user_id: action.user_id, media_id: { in: mediaIds.map(BigInt) }, is_deleted: false },
@@ -48,6 +50,14 @@ async function applyEffects(action, { mediaIds = [], promptIds = [] } = {}, tx) 
         data: { moderation_status: 'rejected' },
       });
     }
+    // What a friend wrote (modules/vouches).
+    if (vouchIds.length) await tx.tbl_friend_vouch.updateMany({ where: { user_id: action.user_id, vouch_id: { in: vouchIds.map(BigInt) }, status: { not: 'invited' } }, data: { status: 'removed' } });
+    // Out of sight at once; the stories sweep deletes it and its photo.
+    if (storyIds.length) await tx.tbl_story.updateMany({ where: { user_id: action.user_id, story_id: { in: storyIds.map(BigInt) } }, data: { expires_at: new Date() } });
+    // In clubs: kept until the time to appeal is over (community.data.js), so a decision can be undone.
+    const takenDown = { data: { status: 'removed', removed_at: new Date() } };
+    if (postIds.length) await tx.tbl_club_post.updateMany({ where: { user_id: action.user_id, post_id: { in: postIds.map(BigInt) }, status: 'live' }, ...takenDown });
+    if (commentIds.length) await tx.tbl_club_comment.updateMany({ where: { user_id: action.user_id, comment_id: { in: commentIds.map(BigInt) }, status: 'live' }, ...takenDown });
   }
   if (action.action_type === 'permanent_ban') {
     await tx.tbl_user_session.updateMany({
@@ -60,7 +70,7 @@ async function applyEffects(action, { mediaIds = [], promptIds = [] } = {}, tx) 
 
 const USER_MESSAGE = {
   warning: 'We sent you a warning about our community guidelines.',
-  content_removal: 'Some of your profile content was removed for breaking our guidelines.',
+  content_removal: 'Something you shared was removed for breaking our guidelines.',
   temporary_restriction: 'Your account is temporarily restricted.',
   suspension: 'Your account has been suspended.',
   permanent_ban: 'Your account has been permanently banned.',
@@ -81,7 +91,7 @@ async function notifyMember(action) {
  * Enforcement ladder (FR-SAFE-07). Permanent bans need a second authorized reviewer
  * ("four-eyes", SRS §4) and stay pending until approved.
  */
-export async function issueEnforcement({ admin, permissions, userId, actionType, reasonCode, notes, durationHours, caseId, mediaIds, promptIds, req }) {
+export async function issueEnforcement({ admin, permissions, userId, actionType, reasonCode, notes, durationHours, caseId, mediaIds, promptIds, vouchIds, storyIds, postIds, commentIds, req }) {
   const user = await prisma.tbl_user_master.findUnique({ where: { user_id: userId } });
   if (!user) throw notFound();
 
@@ -91,7 +101,7 @@ export async function issueEnforcement({ admin, permissions, userId, actionType,
     throw forbidden('ADMIN_FORBIDDEN', 'You do not have permission to do this');
   }
   if (TIMED.has(actionType) && !durationHours) throw badRequest('VALIDATION_FAILED', 'Choose a duration');
-  if (actionType === 'content_removal' && !mediaIds?.length && !promptIds?.length) {
+  if (actionType === 'content_removal' && !mediaIds?.length && !promptIds?.length && !vouchIds?.length && !storyIds?.length && !postIds?.length && !commentIds?.length) {
     throw badRequest('VALIDATION_FAILED', 'Choose the content to remove');
   }
 
@@ -106,12 +116,12 @@ export async function issueEnforcement({ admin, permissions, userId, actionType,
         notes: notes ?? null,
         ends_at: TIMED.has(actionType) ? new Date(Date.now() + durationHours * 3_600_000) : null,
         approval_status: pending ? 'pending_approval' : 'approved',
-        content_refs: actionType === 'content_removal' ? { mediaIds: mediaIds ?? [], promptIds: promptIds ?? [] } : undefined,
+        content_refs: actionType === 'content_removal' ? { mediaIds: mediaIds ?? [], promptIds: promptIds ?? [], vouchIds: vouchIds ?? [], ...(storyIds?.length ? { storyIds } : {}), ...(postIds?.length ? { postIds } : {}), ...(commentIds?.length ? { commentIds } : {}) } : undefined,
         issued_by: admin.admin_id,
         ...(pending ? {} : { approved_by: admin.admin_id, approved_at: new Date() }),
       },
     });
-    if (!pending) await applyEffects(created, { mediaIds, promptIds }, tx);
+    if (!pending) await applyEffects(created, { mediaIds, promptIds, vouchIds, storyIds, postIds, commentIds }, tx);
     await audit(
       {
         actorType: 'admin',
@@ -132,7 +142,10 @@ export async function issueEnforcement({ admin, permissions, userId, actionType,
     await recomputeEligibility(userId);
     await notifyMember(action);
     if (actionType === 'suspension') disconnectUser(userId);
-    if (['temporary_restriction', 'suspension', 'permanent_ban'].includes(actionType)) await endCallsForUser(userId, 'restricted');
+    if (['temporary_restriction', 'suspension', 'permanent_ban'].includes(actionType)) {
+      await endCallsForUser(userId, 'restricted');
+      await leaveVoiceRooms(userId);
+    }
   }
   return action;
 }
@@ -182,6 +195,8 @@ export async function decideBan({ admin, actionId, approve, notes, req }) {
     await recomputeEligibility(action.user_id);
     disconnectUser(action.user_id);
     await endCallsForUser(action.user_id, 'restricted');
+    await leaveVoiceRooms(action.user_id);
+    await leaveAllGroups(action.user_id);
   }
   return updated;
 }

@@ -250,8 +250,8 @@ export async function decide(admin, verificationId, { decision, reason }, req) {
 
 /**
  * The face template of a member's approved face scan (Float32Array), or null when they aren't verified.
- * Kept (as base64) in the approved verification's provider_ref, so a revoked badge or a deleted
- * account stops it being used. It is 128 numbers, not an image.
+ * Kept (as base64) in the approved verification's provider_ref until the badge is removed
+ * (`forgetTemplates`) or the account is deleted. It is 128 numbers, not an image.
  */
 export async function ownerTemplate(userId) {
   const user = await prisma.tbl_user_master.findUnique({ where: { user_id: userId }, select: { photo_verified_at: true } });
@@ -262,6 +262,22 @@ export async function ownerTemplate(userId) {
     return t ? decodeTemplate(t) : null;
   } catch {
     return null;
+  }
+}
+
+/** With the badge goes the member's face template, as the app promises. The rest of what the check found stays. */
+async function forgetTemplates(tx, userId) {
+  const rows = await tx.tbl_user_verification.findMany({ where: { user_id: userId, provider_ref: { contains: '"template"' } }, select: { verification_id: true, provider_ref: true } });
+  for (const r of rows) {
+    let rest = null;
+    try {
+      const found = JSON.parse(r.provider_ref);
+      delete found.template;
+      rest = JSON.stringify(found);
+    } catch {
+      // Not readable: nothing in it can be kept.
+    }
+    await tx.tbl_user_verification.update({ where: { verification_id: r.verification_id }, data: { provider_ref: rest } });
   }
 }
 
@@ -371,6 +387,7 @@ export async function revokeBadge(admin, userId, reason, req) {
     await tx.tbl_user_master.update({ where: { user_id: userId }, data: { photo_verified_at: null } });
     const last = await tx.tbl_user_verification.findFirst({ where: { user_id: userId, status: 'approved' }, orderBy: { verification_id: 'desc' } });
     if (last) await tx.tbl_user_verification.update({ where: { verification_id: last.verification_id }, data: { status: 'revoked', decision_reason: 'revoked' } });
+    await forgetTemplates(tx, userId);
     await audit({ actorType: 'admin', actorId: admin.admin_id, action: 'verification.revoked', objectType: 'user', objectId: userId, reason, req }, tx);
   });
   await notify(userId, { category: 'account', title: 'Photo verification removed', body: 'Your Photo verified badge was removed. You can verify again.', deepLink: 'zuneio://verification' });
@@ -392,6 +409,7 @@ export async function requireReverification(admin, req) {
       await tx.tbl_user_master.update({ where: { user_id }, data: { photo_verified_at: null } });
       const last = await tx.tbl_user_verification.findFirst({ where: { user_id, status: 'approved' }, orderBy: { verification_id: 'desc' } });
       if (last) await tx.tbl_user_verification.update({ where: { verification_id: last.verification_id }, data: { status: 'revoked', decision_reason: 'reverify' } });
+      await forgetTemplates(tx, user_id);
     });
   }
   for (const row of open) {

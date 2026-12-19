@@ -10,6 +10,10 @@ export const enforcementBody = z.object({
   durationHours: z.number().int().min(1).max(24 * 365).optional(),
   mediaIds: idList,
   promptIds: idList,
+  vouchIds: idList,
+  storyIds: idList,
+  postIds: idList,
+  commentIds: idList,
 });
 
 export const mask = (v, keep = 2) => (v ? `${v.slice(0, keep + 1)}${'•'.repeat(Math.max(3, v.length - keep * 2 - 1))}${v.slice(-keep)}` : null);

@@ -129,6 +129,13 @@ export function scrubSdp(sdp) {
     .join('\r\n');
 }
 
+/** An offer, answer or candidates as the other phone may have them, or null when nothing of it may be passed on. */
+export function passOn(signal) {
+  if (signal.type !== 'candidates') return { type: signal.type, sdp: scrubSdp(signal.sdp) };
+  const candidates = callsRelayOnly ? signal.candidates.filter((c) => isRelayCandidate(c.candidate)) : signal.candidates;
+  return candidates.length ? { type: 'candidates', candidates } : null;
+}
+
 // ───────────────────────────────────────────────────────── Lifecycle
 
 async function loadCall(callId, meId) {
@@ -357,13 +364,9 @@ export async function relaySignal(user, sessionId, callId, signal) {
   if (!onThisDevice) throw forbidden('CALL_OTHER_DEVICE', 'This call is on another device.');
   await consume(`call:signal:${callId}:${meId}`, 300, 60, 'CALL_SIGNAL_LIMIT', 'Too many call updates');
 
-  let payload = { callId: callId.toString(), type: signal.type };
-  if (signal.type === 'offer' || signal.type === 'answer') payload.sdp = scrubSdp(signal.sdp);
-  else if (signal.type === 'candidates') {
-    const candidates = callsRelayOnly ? signal.candidates.filter((c) => isRelayCandidate(c.candidate)) : signal.candidates;
-    if (!candidates.length) return { relayed: 0 };
-    payload.candidates = candidates;
-  } else payload = { ...payload, micOn: signal.micOn, cameraOn: signal.cameraOn };
+  const passed = signal.type === 'state' ? { type: 'state', micOn: signal.micOn, cameraOn: signal.cameraOn } : passOn(signal);
+  if (!passed) return { relayed: 0 };
+  const payload = { callId: callId.toString(), ...passed };
 
   await prisma.tbl_call.update({ where: { call_id: callId }, data: seenNow(outgoing) });
   emitToSession(outgoing ? call.callee_session_id : call.caller_session_id, 'call:signal', payload);

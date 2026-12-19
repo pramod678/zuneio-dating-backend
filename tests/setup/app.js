@@ -22,6 +22,8 @@ export const http = supertest(server);
 export { prisma, redis };
 
 let n = 0;
+/** The test database is kept between runs, and process ids come round again. */
+const RUN = `${process.pid}.${Date.now().toString(36)}`;
 const GEOHASH = 'te7ud2'; // Ahmedabad
 
 /** A ready-to-date member: { id, token, get, post, put, del }. `interests` are names from the seeded list. */
@@ -31,7 +33,7 @@ export async function member({ name, interests = [], intent = 'dating', bio = nu
   if (rows.length !== interests.length) throw new Error(`unknown interest in ${interests}`);
   const user = await prisma.tbl_user_master.create({
     data: {
-      email: `member${n}.${process.pid}@example.test`,
+      email: `member${n}.${RUN}@example.test`,
       account_status: 'active',
       discovery_eligible: eligible,
       last_active_at: new Date(),
@@ -46,7 +48,7 @@ export async function member({ name, interests = [], intent = 'dating', bio = nu
     const r = http[method](`/api/v1${path}`).set('Authorization', `Bearer ${accessToken}`);
     return body === undefined ? r : r.send(body);
   };
-  return { id: user.user_id, email: user.email, token: accessToken, get: call('get'), post: call('post'), put: call('put'), del: call('delete') };
+  return { id: user.user_id, email: user.email, token: accessToken, get: call('get'), post: call('post'), put: call('put'), patch: call('patch'), del: call('delete') };
 }
 
 /** Matches two members with an open chat: { matchId, conversationId, say(from, text, extra) }. */
@@ -61,14 +63,14 @@ export async function match(a, b) {
   };
 }
 
-/** A signed-in staff member with one of the seeded roles: { get, put, post } on /admin/v1. */
+/** A signed-in staff member with one of the seeded roles: { get, put, post, patch, del } on /admin/v1. */
 export async function staff(roleKey = 'super_admin') {
   n += 1;
   const role = await prisma.tbl_admin_role.findUnique({ where: { role_key: roleKey } });
-  const token = `test-admin-session-${process.pid}-${n}`;
+  const token = `test-admin-session-${RUN}-${n}`;
   await prisma.tbl_admin_user.create({
     data: {
-      email: `staff${n}.${process.pid}@example.test`,
+      email: `staff${n}.${RUN}@example.test`,
       full_name: `Staff ${n}`,
       password_hash: 'none',
       role_id: role.role_id,
@@ -79,7 +81,7 @@ export async function staff(roleKey = 'super_admin') {
     const r = http[method](`/admin/v1${path}`).set('Cookie', `zn_admin=${token}`).set('X-Requested-With', 'zuneio-admin');
     return body === undefined ? r : r.send(body);
   };
-  return { get: call('get'), put: call('put'), post: call('post') };
+  return { get: call('get'), put: call('put'), post: call('post'), patch: call('patch'), del: call('delete') };
 }
 
 export const clearLimits = async () => {

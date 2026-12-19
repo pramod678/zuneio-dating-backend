@@ -5,13 +5,15 @@ import { forbidden } from '../../common/errors.js';
 import { ok } from '../../common/response.js';
 import { getSettings } from '../../common/settings.js';
 import { idParam, parse } from '../../common/validate.js';
+import { dateNow } from './dateNow.js';
 import { answerCheckin, cancelCheckin, checkinsAvailable, checkinsFor, setCheckin } from './dateCheckin.service.js';
+import { messageFilter, saveMessageFilter } from '../chat/messageFilter.js';
 import { contactOf, contactView, removeContact, saveContact } from './trustedContact.js';
 import { blockUser, createReport, safetyStatus, unblockUser } from './safety.service.js';
 
 const reportBody = (s) => z.object({
   reportedUserId: idParam,
-  contentType: z.enum(['profile', 'photo', 'prompt', 'message', 'call']),
+  contentType: z.enum(['profile', 'photo', 'prompt', 'message', 'call', 'shared', 'group', 'story', 'post', 'comment']),
   contentRef: z.string().max(64).optional(),
   reasonCode: z.string().max(64),
   details: z.string().trim().max(s['reports.details_max']).optional(),
@@ -52,6 +54,18 @@ safetyRouter.get('/report-reasons', async (req, res) => {
 
 safetyRouter.get('/safety/status', async (req, res) => {
   ok(res, await safetyStatus(req.user));
+});
+
+/** The date they are on now, or null. The app shows the emergency button while there is one. */
+safetyRouter.get('/safety/date-now', async (req, res) => ok(res, { date: await dateNow(req.user.user_id) }));
+
+/** What to hide from incoming messages until the member chooses to look. Free for everyone. */
+safetyRouter.get('/safety/message-filter', async (req, res) => ok(res, await messageFilter(req.user.user_id)));
+
+safetyRouter.put('/safety/message-filter', async (req, res) => {
+  const rule = z.boolean();
+  const body = parse(z.object({ offensive: rule, money: rule, contact: rule, words: z.array(z.string().max(200)).max(200) }).strict(), req.body);
+  ok(res, await saveMessageFilter(req.user.user_id, body));
 });
 
 // ─────────────────────────────────────────────── Date check-ins. Like blocking, open to restricted members too.

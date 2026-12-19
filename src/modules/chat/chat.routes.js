@@ -9,6 +9,8 @@ import { gifProvider } from '../../providers/index.js';
 import * as actions from './chat.actions.js';
 import { DATE_ACTIVITIES } from './chat.dates.js';
 import { setPresence } from './presence.js';
+import { startVideo, sendVideo } from './chat.video.js';
+import { cancelScheduled, listScheduled, scheduleMessage } from './scheduledMessages.service.js';
 
 export const conversationsRouter = Router();
 
@@ -71,8 +73,34 @@ conversationsRouter.post('/:id/messages', async (req, res) => {
   ok(res, result, result.duplicate ? 200 : 201);
 });
 
+/** Send later: texts waiting in this chat (and any that couldn't be sent), and cancelling one returns its text. */
+conversationsRouter.get('/:id/scheduled', async (req, res) => {
+  ok(res, await listScheduled(req.user.user_id, parse(idParam, req.params.id)));
+});
+
+conversationsRouter.post('/:id/scheduled', async (req, res) => {
+  const body = parse(z.object({ body: z.string().max(80_000), sendAt: z.coerce.date() }).strict(), req.body);
+  ok(res, await scheduleMessage(req.user, parse(idParam, req.params.id), body), 201);
+});
+
+conversationsRouter.delete('/:id/scheduled/:scheduledId', async (req, res) => {
+  ok(res, await cancelScheduled(req.user.user_id, parse(idParam, req.params.id), parse(idParam, req.params.scheduledId)));
+});
+
 conversationsRouter.post('/:id/attachments', async (req, res) => {
   ok(res, await chat.startAttachment(req.user, parse(idParam, req.params.id), parse(attachmentBody, req.body)), 201);
+});
+
+/** Video messages: an upload link first, then send what was uploaded. */
+conversationsRouter.post('/:id/videos', async (req, res) => {
+  const body = parse(z.object({ mimeType: z.string().max(64), sizeBytes: z.number().int().positive(), durationMs: z.number().int().positive(), mirrored: z.boolean().optional() }).strict(), req.body);
+  ok(res, await startVideo(req.user, parse(idParam, req.params.id), body), 201);
+});
+
+conversationsRouter.post('/:id/videos/:videoId/send', async (req, res) => {
+  const body = parse(sendBody.pick({ clientMessageId: true, replyToId: true }).strict(), req.body ?? {});
+  const result = await sendVideo(req.user, parse(idParam, req.params.id), parse(idParam, req.params.videoId), body);
+  ok(res, result, result.duplicate ? 200 : 201);
 });
 
 conversationsRouter.put('/:id/messages/:messageId/reaction', async (req, res) => {

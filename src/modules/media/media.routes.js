@@ -12,6 +12,7 @@ import { storage } from '../../providers/index.js';
 import { enqueue } from '../../jobs/queue.js';
 import { recomputeEligibility } from '../profiles/profile.helpers.js';
 import { ownMedia } from '../profiles/profile.serializer.js';
+import { blurKeyOf } from '../privacy/photoBlur.js';
 
 export const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
 
@@ -92,7 +93,7 @@ mediaRouter.delete('/:id', async (req, res) => {
     where: { media_id: id },
     data: { is_deleted: true, deleted_by: req.user.user_id },
   });
-  await Promise.all([storage.remove(media.quarantine_key), media.public_key && storage.remove(media.public_key)]);
+  await Promise.all([storage.remove(media.quarantine_key), media.public_key && storage.remove(media.public_key), media.public_key && storage.remove(blurKeyOf(media))]);
   await recomputeEligibility(req.user.user_id);
   ok(res, { deleted: true });
 });

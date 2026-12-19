@@ -7,18 +7,21 @@ import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { ageFromDob, dobRangeForAges } from '../profiles/profile.helpers.js';
 import { publicProfile, PUBLIC_PROFILE_INCLUDE } from '../profiles/profile.serializer.js';
+import { profileExtras } from '../profiles/profileExtras.js';
+import { bothSuperLiked } from '../matches/superMatch.js';
 import { notify } from '../notifications/notifications.service.js';
 import { isGranted } from '../account/consents.service.js';
 import { accessFor, accessWhere, requireAccess, waitlistView } from '../growth/growth.service.js';
-import { boostedIds, consumeCredit, creditBalances, entitlementsFor, notHiddenByIncognito, requireFeature } from '../billing/billing.service.js';
+import { boostedIds, consumeCredit, creditBalances, entitlementsFor, membersWithFeature, notHiddenByIncognito, requireFeature } from '../billing/billing.service.js';
 import { cellDistanceKm, coveringPrefixes, distanceBand } from './geo.js';
 import { filtersActive, filtersOf, filtersWhere } from './filters.js';
+import { filterFor, filterReason } from '../chat/messageFilter.js';
 import { carryNotesIntoChat, likedItemView, noteText, prepareLikeNote, resolveLikedItem } from './likeNotes.js';
 import { compatibility, personalityFit } from '../compatibility/compatibility.js';
 import { ifMigrated } from '../../common/ifMigrated.js';
 import { factsOf, traitsOf } from '../compatibility/facts.js';
 import { tasteFor, tasteMatch } from '../compatibility/taste.js';
-import { currentTrip, visitingOf } from '../travel/travel.service.js';
+import { currentTrip } from '../travel/travel.service.js';
 
 const CANDIDATE_POOL = 300;
 const DAILY_EXPOSURE_CAP = 400;
@@ -75,7 +78,7 @@ function startOfUtcDay(now = new Date()) {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
-async function loadViewer(userId) {
+export async function loadViewer(userId) {
   return prisma.tbl_user_master.findUnique({
     where: { user_id: userId },
     include: {
@@ -86,6 +89,28 @@ async function loadViewer(userId) {
       prompt_answers: { where: { moderation_status: 'approved' }, select: { prompt_id: true } },
     },
   });
+}
+
+/** Everyone Discover leaves out for a member: themselves, blocks, people they liked, matched or passed lately. */
+export async function excludedFor(userId, s, now = new Date()) {
+  const passCutoff = new Date(now.getTime() - s['discovery.pass_cooldown_days'] * 86_400_000);
+  const [likes, passes, matches, blocked] = await Promise.all([
+    prisma.tbl_user_like.findMany({ where: { actor_user_id: userId }, select: { target_user_id: true } }),
+    prisma.tbl_user_pass_history.findMany({
+      where: { actor_user_id: userId, created_date: { gte: passCutoff } },
+      select: { target_user_id: true },
+    }),
+    prisma.tbl_match_master.findMany({
+      where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] },
+      select: { user_low_id: true, user_high_id: true },
+    }),
+    blockedIdsFor(userId),
+  ]);
+  const exclude = new Set([userId, ...blocked]);
+  likes.forEach((l) => exclude.add(l.target_user_id));
+  passes.forEach((p) => exclude.add(p.target_user_id));
+  matches.forEach((m) => exclude.add(m.user_low_id === userId ? m.user_high_id : m.user_low_id));
+  return exclude;
 }
 
 /**
@@ -154,6 +179,12 @@ export async function responseStats(userIds) {
 }
 
 /**
+ * What a member paid for moves them up, never past the filters or the daily exposure cap: a Boost (FR-MON-05)
+ * for its 30 minutes, or a little all the time where their plan includes it. The larger counts, not both.
+ */
+const paidPoints = (id, ctx) => Math.max(ctx.boosted?.has(id) ? 5 : 0, ctx.prioritised?.has(id) ? ctx.priorityPoints : 0);
+
+/**
  * Rules-based, explainable ranking (SRS §3.3 "Ranking approach").
  * Hard filters run in SQL; soft signals order the eligible pool. Protected attributes
  * (gender, age, religion, ...) are eligibility inputs only, never scoring signals.
@@ -166,7 +197,7 @@ export function scoreCandidate(c, ctx) {
     const idle = c.last_active_at ? (ctx.now - c.last_active_at) / 86_400_000 : 30;
     const superLikedMe = ctx.superLikers.has(c.user_id);
     const reasons = [...(superLikedMe ? ['They super liked you'] : []), ...(idle < 1 ? ['Active recently'] : [])];
-    return { score: -idle + (superLikedMe ? 4 : 0) + (ctx.boosted?.has(c.user_id) ? 5 : 0) + Math.random() * 0.5, reasons };
+    return { score: -idle + (superLikedMe ? 4 : 0) + paidPoints(c.user_id, ctx) + Math.random() * 0.5, reasons };
   }
   const shared = c.interests.filter((i) => ctx.interestIds.has(i.interest_id));
   const daysIdle = c.last_active_at ? (ctx.now - c.last_active_at) / 86_400_000 : 30;
@@ -212,8 +243,7 @@ export function scoreCandidate(c, ctx) {
     const favourite = c.interests.find((i) => i.interest_id === liking.top);
     if (favourite) reasons.push(`You often like people into ${favourite.interest.name}`);
   }
-  // A boost (FR-MON-05) moves a member up for its 30 minutes; the daily exposure cap still applies.
-  if (ctx.boosted?.has(c.user_id)) score += 5;
+  score += paidPoints(c.user_id, ctx);
   score += Math.random() * 0.5; // tie-breaker so equal profiles rotate
   return { score, reasons: reasons.slice(0, MAX_REASONS) };
 }
@@ -240,28 +270,12 @@ async function feedFor(viewer, s, trip) {
 
   const now = new Date();
   const pref = viewer.preference;
-  const passCutoff = new Date(now.getTime() - s['discovery.pass_cooldown_days'] * 86_400_000);
 
   // Advanced filters narrow the pool only while the plan includes them (they stay saved otherwise).
   const [filters, entitlements] = await Promise.all([filtersOf(userId), entitlementsFor(userId, now)]);
   const filtered = entitlements.features.advancedFilters === true && filtersActive(filters);
 
-  const [likes, passes, matches, blocked] = await Promise.all([
-    prisma.tbl_user_like.findMany({ where: { actor_user_id: userId }, select: { target_user_id: true } }),
-    prisma.tbl_user_pass_history.findMany({
-      where: { actor_user_id: userId, created_date: { gte: passCutoff } },
-      select: { target_user_id: true },
-    }),
-    prisma.tbl_match_master.findMany({
-      where: { OR: [{ user_low_id: userId }, { user_high_id: userId }] },
-      select: { user_low_id: true, user_high_id: true },
-    }),
-    blockedIdsFor(userId),
-  ]);
-  const exclude = new Set([userId, ...blocked]);
-  likes.forEach((l) => exclude.add(l.target_user_id));
-  passes.forEach((p) => exclude.add(p.target_user_id));
-  matches.forEach((m) => exclude.add(m.user_low_id === userId ? m.user_high_id : m.user_low_id));
+  const exclude = await excludedFor(userId, s, now);
 
   const base = candidateWhere(viewer, now, { gated: access.gated, scanRequired: scanRequired(s) });
   const candidates = await prisma.tbl_user_master.findMany({
@@ -294,12 +308,14 @@ async function feedFor(viewer, s, trip) {
   const v2 = personalized && rolloutBucket(userId, 'ranking_v2') < s['discovery.ranking_v2_percent'];
   const v3 = v2 && rolloutBucket(userId, 'ranking_v3') < s['discovery.ranking_v3_percent'];
   const showScore = personalized && s['compatibility.enabled'] === 1;
-  const [incoming, responses, boosted, traits, taste] = await Promise.all([
+  const priority = s['discovery.priority_enabled'] === 1;
+  const [incoming, responses, boosted, prioritised, traits, taste] = await Promise.all([
     ids.length
       ? prisma.tbl_user_like.findMany({ where: { target_user_id: userId, actor_user_id: { in: ids } }, select: { actor_user_id: true, action_type: true } })
       : [],
     v2 ? responseStats(ids) : new Map(),
     boostedIds(ids, now),
+    priority ? membersWithFeature(ids, 'priorityDiscovery', now) : new Set(),
     v3 || showScore ? traitsOf([userId, ...ids]) : new Map(),
     v3 ? ifMigrated(() => tasteFor(userId), new Map()) : new Map(),
   ]);
@@ -318,6 +334,8 @@ async function feedFor(viewer, s, trip) {
     likers: new Set(incoming.filter((l) => l.action_type === 'like').map((l) => l.actor_user_id)),
     responses,
     boosted,
+    prioritised,
+    priorityPoints: s['discovery.priority_points'],
   };
   const ranked = pool
     .map((x) => ({ ...x, ...scoreCandidate(x.c, ctx) }))
@@ -336,7 +354,7 @@ async function feedFor(viewer, s, trip) {
     include: PUBLIC_PROFILE_INCLUDE,
   });
   const byId = new Map(full.map((u) => [u.user_id, u]));
-  const visiting = await visitingOf(ranked.map((r) => r.c.user_id));
+  const extrasOf = await profileExtras(userId, full, now);
   const scoreOf = (id) => {
     if (!showScore) return null;
     const { score, label } = compatibility(factsOf(byId.get(userId), traits.get(userId)), factsOf(byId.get(id), traits.get(id)));
@@ -350,7 +368,7 @@ async function feedFor(viewer, s, trip) {
         viewerInterestIds: ctx.interestIds,
         // On a trip, distances would be from the middle of the city, not from the member.
         distanceBand: trip ? null : distanceBand(r.km),
-        visiting: visiting.get(r.c.user_id),
+        ...extrasOf(r.c.user_id),
       }),
       whyYouSeeThis: r.reasons,
       // { score, label }, or null when the two profiles share too little; the breakdown is GET /users/:id/compatibility.
@@ -453,7 +471,7 @@ export async function act(viewerId, targetId, action, extra = {}) {
     // Notes sent with either like open the conversation.
     const mine = await tx.tbl_user_like.findUnique({ where: { actor_user_id_target_user_id: { actor_user_id: viewerId, target_user_id: targetId } } });
     await carryNotesIntoChat(tx, match.conversation.conversation_id, [mine, reverse]);
-    return { matched: true, match, created: true, newMatch: true };
+    return { matched: true, match, created: true, newMatch: true, superMatch: s['matches.super_enabled'] === 1 && bothSuperLiked(mine, reverse) };
   });
 
   if (result.created && action === 'super_like' && !result.matched) {
@@ -465,7 +483,12 @@ export async function act(viewerId, targetId, action, extra = {}) {
   }
   if (result.newMatch) {
     for (const uid of [viewerId, targetId]) {
-      await notify(uid, { category: 'match', title: 'It’s a match!', body: 'You have a new match on Zuneio.', deepLink: `zuneio://matches/${result.match.match_id}` });
+      await notify(uid, {
+        category: 'match',
+        title: result.superMatch ? 'It’s a Super Match!' : 'It’s a match!',
+        body: result.superMatch ? 'You both used a Super Like. Open Zuneio to say hello.' : 'You have a new match on Zuneio.',
+        deepLink: `zuneio://matches/${result.match.match_id}`,
+      });
     }
     await audit({ actorType: 'user', actorId: viewerId, action: 'match.created', objectType: 'match', objectId: result.match.match_id });
   }
@@ -476,6 +499,8 @@ export async function act(viewerId, targetId, action, extra = {}) {
     match: result.matched
       ? { matchId: result.match.match_id.toString(), conversationId: result.match.conversation?.conversation_id?.toString() ?? null }
       : null,
+    // Both used a Super Like: the app celebrates it differently.
+    superMatch: result.superMatch === true,
     quota: await quotaFor(viewerId),
   };
 }
@@ -508,10 +533,12 @@ export async function likesReceivedTeasers(userId) {
     orderBy: [{ created_date: 'desc' }],
     take: 30,
   });
+  const filter = await filterFor(userId);
   const out = [];
   for (const l of likes) {
     const note = noteText(l);
-    const words = note ? note.split(/\s+/) : [];
+    // A note their filter hides is still counted as one, but its first word isn't shown.
+    const words = note && !filterReason(filter, note) ? note.split(/\s+/) : [];
     out.push({
       superLike: l.action_type === 'super_like',
       likedItem: l.liked_item ? likedItemView(await resolveLikedItem(userId, l.liked_item)) : null,
@@ -535,17 +562,19 @@ export async function likesReceivedList(userId) {
   });
   const users = await prisma.tbl_user_master.findMany({ where: { user_id: { in: likes.map((l) => l.actor_user_id) } }, include: PUBLIC_PROFILE_INCLUDE });
   const byId = new Map(users.map((u) => [u.user_id, u]));
-  const visiting = await visitingOf([...byId.keys()]);
+  const extrasOf = await profileExtras(userId, users);
   const items = new Map();
   for (const l of likes) {
     if (l.liked_item && byId.has(l.actor_user_id)) items.set(l.like_id, likedItemView(await resolveLikedItem(userId, l.liked_item)));
   }
+  const filter = await filterFor(userId);
   return likes.filter((l) => byId.has(l.actor_user_id)).map((l) => ({
-    ...publicProfile(byId.get(l.actor_user_id), { visiting: visiting.get(l.actor_user_id) }),
+    ...publicProfile(byId.get(l.actor_user_id), extrasOf(l.actor_user_id)),
     superLike: l.action_type === 'super_like',
     likedAt: l.created_date,
     // What they liked on your profile (if it's still there) and what they said.
     note: noteText(l),
+    noteFiltered: filterReason(filter, noteText(l)) !== null,
     likedItem: items.get(l.like_id) ?? null,
   }));
 }
@@ -561,5 +590,5 @@ export async function rewindLastPass(userId) {
     include: PUBLIC_PROFILE_INCLUDE,
   });
   if (!u || (await isBlockedEitherWay(userId, last.target_user_id))) throw notFound('DISC_NOTHING_TO_REWIND', 'There’s nobody to bring back');
-  return publicProfile(u, { visiting: (await visitingOf([u.user_id])).get(u.user_id) });
+  return publicProfile(u, (await profileExtras(userId, [u]))(u.user_id));
 }

@@ -1,4 +1,5 @@
 import { logger } from './logger.js';
+import { prisma } from './prisma.js';
 
 const warned = new Set();
 
@@ -19,4 +20,14 @@ export async function ifMigrated(query, fallback) {
     }
     return fallback;
   }
+}
+
+const ready = new Set();
+
+/** Whether a table added after launch exists yet, so the app isn't offered a feature that can't work. */
+export async function tableReady(table) {
+  if (ready.has(table)) return true;
+  const [row] = await prisma.$queryRaw`SELECT to_regclass(${`"${table}"`}) IS NOT NULL AS found`;
+  if (row.found) ready.add(table);
+  return row.found;
 }

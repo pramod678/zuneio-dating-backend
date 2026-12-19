@@ -117,6 +117,11 @@ export async function decideAppeal({ admin, appealId, overturn, notes, req }) {
           data: { moderation_status: 'approved' },
         });
       }
+      // The member chooses again whether what a friend wrote shows.
+      if (refs.vouchIds?.length) await tx.tbl_friend_vouch.updateMany({ where: { user_id: action.user_id, vouch_id: { in: refs.vouchIds.map(BigInt) }, status: 'removed' }, data: { status: 'hidden' } });
+      const back = { data: { status: 'live', removed_at: null } };
+      if (refs.postIds?.length) await tx.tbl_club_post.updateMany({ where: { user_id: action.user_id, post_id: { in: refs.postIds.map(BigInt) }, status: 'removed' }, ...back });
+      if (refs.commentIds?.length) await tx.tbl_club_comment.updateMany({ where: { user_id: action.user_id, comment_id: { in: refs.commentIds.map(BigInt) }, status: 'removed' }, ...back });
       await syncRestrictionFields(action.user_id, tx);
     }
     await audit(

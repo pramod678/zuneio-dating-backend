@@ -14,9 +14,12 @@ import { restrictionOf } from '../../../middleware/auth.js';
 import { storage } from '../../../providers/index.js';
 import { ageFromDob } from '../../profiles/profile.helpers.js';
 import { notify } from '../../notifications/notifications.service.js';
+import { reportedStories } from '../../stories/stories.service.js';
+import { reportedClubContent } from '../../community/posts.service.js';
 import { evidenceContext, OPEN_CASE_STATUSES } from '../../safety/safety.service.js';
 import { decryptBody } from '../../chat/message.codec.js';
 import { issueEnforcement, reviewMedia } from '../enforcement.service.js';
+import { vouchesForStaff } from '../../vouches/vouches.service.js';
 import { recheckMedia } from '../../media/media.processor.js';
 import { ENFORCEMENT_TYPES, enforcementView, idList } from '../admin.shared.js';
 
@@ -104,7 +107,7 @@ moderationRouter.get('/moderation/cases/:id', requirePermission('moderation.view
     if (!r.evidence_enc) return null;
     try {
       const entries = JSON.parse(openText(r.evidence_enc, evidenceContext(r.reference_code)));
-      // Copied photos and voice notes: a 15-minute link, shown blurred until the moderator opens it.
+      // Copied photos, voice notes and videos: a 15-minute link, shown blurred until the moderator opens it.
       return entries.map(({ media, ...e }) =>
         media?.key ? { ...e, media: { kind: media.kind, url: storage.createDownloadUrl(media.key, 900, { contentType: media.mimeType }) } } : e,
       );
@@ -132,6 +135,13 @@ moderationRouter.get('/moderation/cases/:id', requirePermission('moderation.view
         status: m.moderation_status,
         url: m.public_key ? storage.createDownloadUrl(m.public_key, 900) : null,
       })),
+      vouches: await vouchesForStaff(c.subject.user_id),
+      stories: await reportedStories(c.subject.user_id, c.reports.filter((r) => r.content_type === 'story').map((r) => r.content_ref)),
+      // Posts and comments in clubs that were reported and are still up.
+      club: await reportedClubContent(c.subject.user_id, {
+        posts: c.reports.filter((r) => r.content_type === 'post').map((r) => r.content_ref),
+        comments: c.reports.filter((r) => r.content_type === 'comment').map((r) => r.content_ref),
+      }),
       prompts: c.subject.prompt_answers.map((a) => ({ promptId: a.prompt_id.toString(), prompt: a.prompt.prompt_text, answer: a.answer_text, status: a.moderation_status })),
     },
     reports: c.reports.map((r) => ({
@@ -177,6 +187,10 @@ moderationRouter.post('/moderation/cases/:id/action', requirePermission('moderat
       durationHours: z.number().int().min(1).max(24 * 365).optional(),
       mediaIds: idList,
       promptIds: idList,
+      vouchIds: idList,
+      storyIds: idList,
+      postIds: idList,
+      commentIds: idList,
     }),
     req.body,
   );
@@ -197,6 +211,10 @@ moderationRouter.post('/moderation/cases/:id/action', requirePermission('moderat
       caseId: id,
       mediaIds: b.mediaIds,
       promptIds: b.promptIds,
+      vouchIds: b.vouchIds,
+      storyIds: b.storyIds,
+      postIds: b.postIds,
+      commentIds: b.commentIds,
       req,
     });
   }

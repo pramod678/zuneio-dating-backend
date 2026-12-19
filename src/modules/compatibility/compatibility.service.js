@@ -1,12 +1,14 @@
 import { prisma, canonicalPair } from '../../common/prisma.js';
-import { badRequest, notFound } from '../../common/errors.js';
+import { badRequest, forbidden, notFound } from '../../common/errors.js';
 import { getSettings } from '../../common/settings.js';
 import { isGranted } from '../account/consents.service.js';
+import { requireFeature } from '../billing/billing.service.js';
 import { isBlockedEitherWay, scanRequired, visibleUserWhere } from '../discovery/discovery.service.js';
 import { PUBLIC_PROFILE_INCLUDE } from '../profiles/profile.serializer.js';
 import { compatibility } from './compatibility.js';
 import { factsOf, traitsOf } from './facts.js';
 import { ANSWER_MAX, ANSWER_MIN, QUESTIONS, QUIZ_VERSION, traitsFrom } from './personality.js';
+import { report } from './report.js';
 import { forgetTaste } from './taste.js';
 
 /**
@@ -26,6 +28,12 @@ export async function viewableMember(me, id) {
   return user;
 }
 
+/** Both profiles go through factsOf, so a detail either member hides is left out and the score is the same seen from either side. */
+async function factsOfBoth(me, them) {
+  const [mine, traits] = await Promise.all([prisma.tbl_user_master.findUnique({ where: { user_id: me }, include: PUBLIC_PROFILE_INCLUDE }), traitsOf([me, them.user_id])]);
+  return { a: factsOf(mine, traits.get(me)), b: factsOf(them, traits.get(them.user_id)), quizDone: traits.has(me) };
+}
+
 /** The score with its breakdown. `available` is false when it is switched off or the member turned personalisation off. */
 export async function compatibilityWith(me, id) {
   const s = await getSettings();
@@ -33,19 +41,27 @@ export async function compatibilityWith(me, id) {
   if (s['compatibility.enabled'] !== 1) return { available: false, reason: 'off' };
   if (!(await isGranted(me, 'personalization'))) return { available: false, reason: 'personalization_off' };
 
-  const [mine, traits, feedback] = await Promise.all([
-    prisma.tbl_user_master.findUnique({ where: { user_id: me }, include: PUBLIC_PROFILE_INCLUDE }),
-    traitsOf([me, id]),
+  const [{ a, b, quizDone }, feedback] = await Promise.all([
+    factsOfBoth(me, them),
     prisma.tbl_recommendation_feedback.findUnique({ where: { actor_user_id_target_user_id: { actor_user_id: me, target_user_id: id } } }),
   ]);
-  // Both profiles go through factsOf, so a detail either member hides is left out and the score is the same
-  // seen from either side.
   return {
     available: true,
-    ...compatibility(factsOf(mine, traits.get(me)), factsOf(them, traits.get(id))),
-    quizDone: traits.has(me),
+    ...compatibility(a, b),
+    quizDone,
     feedback: feedback?.rating ?? null,
   };
+}
+
+/** The full report, for members whose plan includes it. The score itself is free for everyone. */
+export async function reportWith(me, id) {
+  const s = await getSettings();
+  const them = await viewableMember(me, id);
+  if (s['compatibility.enabled'] !== 1 || s['compatibility.report_enabled'] !== 1) throw forbidden('REPORT_OFF', 'Reports aren’t available at the moment');
+  if (!(await isGranted(me, 'personalization'))) throw forbidden('PERSONALIZATION_OFF', 'Reports need personalised suggestions. You can switch them on under Privacy and consents.');
+  await requireFeature(me, 'compatibilityReport', 'The full report is included with our paid plans. The score stays free.');
+  const { a, b } = await factsOfBoth(me, them);
+  return report(a, b);
 }
 
 export async function rateSuggestion(me, id, rating) {

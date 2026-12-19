@@ -42,6 +42,8 @@ enum ProductKind {
 enum CreditType {
   boost
   super_like
+  gift
+  spotlight
 }
 
 enum SubscriptionStatus {
@@ -114,6 +116,36 @@ enum ReportContentType {
   prompt
   message
   call
+  /// Something written on the page two matches share: a calendar event, a memory's caption or a song.
+  shared
+  /// A message in a group (Match Circle or double date), or a member of one.
+  group
+  /// A story: a photo shown to the member's matches for a day.
+  story
+  /// Something written in a club, or a comment under it.
+  post
+  comment
+}
+
+/// circle: a member and some of their own matches. double_date: two friends, each with a match.
+enum GroupKind {
+  circle
+  double_date
+}
+
+/// forming: a double date not everyone has agreed to yet; nobody can write in it.
+enum GroupStatus {
+  forming
+  open
+  ended
+}
+
+enum GroupMemberStatus {
+  invited
+  joined
+  declined
+  left
+  removed
 }
 
 enum CaseType {
@@ -325,6 +357,39 @@ model tbl_user_master {
   date_checkins       tbl_date_checkin[]
   travel              tbl_user_travel?
   reward_entries      tbl_reward_entry[]
+  scheduled_messages  tbl_scheduled_message[]
+  message_filter      tbl_message_filter?
+  match_collections   tbl_match_collection[]
+  boost_schedules     tbl_boost_schedule[]
+  privacy_setting     tbl_privacy_setting?
+  visits_received     tbl_profile_visit[]           @relation("visit_owner")
+  visits_made         tbl_profile_visit[]           @relation("visit_viewer")
+  profile_theme       tbl_profile_theme?
+  spotlights          tbl_profile_spotlight[]
+  gifts_sent          tbl_gift_sent[]
+  vouches             tbl_friend_vouch[]
+  mystery_picks       tbl_mystery_pick[]            @relation("mystery_viewer")
+  mystery_shown       tbl_mystery_pick[]            @relation("mystery_other")
+  friends_low         tbl_friend[]                  @relation("friend_low")
+  friends_high        tbl_friend[]                  @relation("friend_high")
+  friend_code         tbl_friend_code?
+  groups_owned        tbl_group[]
+  groups_in           tbl_group_member[]
+  group_messages      tbl_group_message[]
+  stories             tbl_story[]
+  story_views         tbl_story_view[]
+  chat_videos         tbl_chat_video[]
+  club_memberships    tbl_club_member[]
+  club_posts          tbl_club_post[]
+  club_post_likes     tbl_club_post_like[]
+  club_comments       tbl_club_comment[]
+  events_going        tbl_event_guest[]
+  events_suggested    tbl_event[]
+  group_plans         tbl_group_plan[]
+  group_plan_answers  tbl_group_plan_answer[]
+  shared_events       tbl_shared_event[]
+  shared_memories     tbl_shared_memory[]
+  shared_songs        tbl_shared_song[]
 
   @@index([account_status, discovery_eligible])
 }
@@ -522,6 +587,7 @@ model tbl_interest_master {
   is_deleted    Boolean?  @default(false)
 
   users tbl_user_interest[]
+  clubs tbl_club[]
 }
 
 model tbl_user_interest {
@@ -636,8 +702,146 @@ model tbl_profile_media {
 
   user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
 
+  blurred tbl_media_blur?
+
   @@index([user_id, moderation_status])
   @@index([moderation_status, created_date])
+}
+
+/// The blurred copy of an approved photo, for members who show their photos to matches only. Made from a
+/// 20-pixel version, so the original can't be worked out from it. No row: the photo isn't shown at all.
+model tbl_media_blur {
+  media_id     BigInt   @id
+  blur_key     String   @unique
+  created_date DateTime @default(now())
+
+  media tbl_profile_media @relation(fields: [media_id], references: [media_id], onDelete: Cascade)
+}
+
+/// Privacy choices beyond field visibility. No row: everything off.
+model tbl_privacy_setting {
+  user_id          BigInt   @id
+  /// Profile photos are blurred for everyone who isn't a match.
+  blur_photos      Boolean  @default(false)
+  /// Photos received in chat start covered.
+  blur_chat_photos Boolean  @default(false)
+  /// Names this member to the people whose profiles they open, and lets them see who opened theirs.
+  share_visits     Boolean  @default(false)
+  created_date     DateTime @default(now())
+  updated_date     DateTime @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+/// One row per visitor and day: who opened whose full profile. Kept for visits.keep_days. The owner sees a
+/// name only for visits made while the visitor shared them, and only as long as the visitor still does.
+model tbl_profile_visit {
+  owner_user_id  BigInt
+  viewer_user_id BigInt
+  visit_day      DateTime @db.Date
+  shared         Boolean  @default(false)
+  last_at        DateTime @default(now())
+
+  owner  tbl_user_master @relation("visit_owner", fields: [owner_user_id], references: [user_id], onDelete: Cascade)
+  viewer tbl_user_master @relation("visit_viewer", fields: [viewer_user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([owner_user_id, viewer_user_id, visit_day])
+  @@index([viewer_user_id])
+  @@index([visit_day])
+}
+
+// ─────────────────────────────────────────────── For two: what a match shares ("You & Asha")
+
+/// Something two matches put in their shared calendar. Dates agreed in the chat stay in tbl_date_plan; the calendar shows both.
+model tbl_shared_event {
+  event_id         BigInt    @id @default(autoincrement())
+  conversation_id  BigInt
+  created_by       BigInt
+  /// AES-256-GCM JSON { title, place }, bound to the conversation like message bodies.
+  details_enc      String
+  starts_at        DateTime
+  reminder_sent_at DateTime?
+  created_date     DateTime  @default(now())
+  updated_date     DateTime  @updatedAt
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  creator      tbl_user_master  @relation(fields: [created_by], references: [user_id], onDelete: Cascade)
+
+  @@index([conversation_id, starts_at])
+  @@index([starts_at])
+  @@index([created_by])
+}
+
+/// A chat message two matches keep as a memory. It only points at the message: unsending that removes the memory too.
+model tbl_shared_memory {
+  memory_id       BigInt   @id @default(autoincrement())
+  conversation_id BigInt
+  message_id      BigInt   @unique
+  added_by        BigInt
+  /// AES-256-GCM, bound to the conversation. Null without a caption.
+  caption_enc     String?
+  created_date    DateTime @default(now())
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  message      tbl_message      @relation(fields: [message_id], references: [message_id], onDelete: Cascade)
+  adder        tbl_user_master  @relation(fields: [added_by], references: [user_id], onDelete: Cascade)
+
+  @@index([conversation_id, memory_id])
+  @@index([added_by])
+}
+
+/// A song in a match's shared playlist: a name and, usually, a link to a music service. No audio is stored or played here.
+model tbl_shared_song {
+  song_id         BigInt   @id @default(autoincrement())
+  conversation_id BigInt
+  added_by        BigInt
+  /// AES-256-GCM JSON { title, artist, url }, bound to the conversation.
+  details_enc     String
+  /// SHA-256 of the conversation and the song, so the same one isn't added twice.
+  song_key        String
+  created_date    DateTime @default(now())
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  adder        tbl_user_master  @relation(fields: [added_by], references: [user_id], onDelete: Cascade)
+
+  @@unique([conversation_id, song_key])
+  @@index([conversation_id, song_id])
+  @@index([added_by])
+}
+
+/// A question game between two matches (src/modules/pair/gameQuestions.js). Answers are shown only once both have answered.
+model tbl_pair_game {
+  game_id          BigInt    @id @default(autoincrement())
+  conversation_id  BigInt
+  /// this_or_that or know_me
+  game_key         String
+  question_keys    String[]
+  started_by       BigInt
+  /// AES-256-GCM JSON { answers, guesses } of the match's lower and higher user ID, bound to the conversation.
+  low_answers_enc  String?
+  high_answers_enc String?
+  finished_at      DateTime?
+  created_date     DateTime  @default(now())
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+
+  @@index([conversation_id, game_id])
+  @@index([created_date])
+}
+
+/// One of the things a match chose to try together in a week. Progress is worked out from what they really did.
+model tbl_pair_challenge {
+  conversation_id BigInt
+  /// The Monday it belongs to (India time).
+  week_start      DateTime  @db.Date
+  challenge_key   String
+  completed_at    DateTime?
+  created_date    DateTime  @default(now())
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+
+  @@id([conversation_id, week_start, challenge_key])
+  @@index([week_start])
 }
 
 // ─────────────────────────────────────────────────── Discovery & matching
@@ -746,9 +950,10 @@ model tbl_match_master {
   unmatched_at DateTime?
   unmatched_by BigInt?
 
-  user_low     tbl_user_master   @relation("match_low", fields: [user_low_id], references: [user_id], onDelete: Cascade)
-  user_high    tbl_user_master   @relation("match_high", fields: [user_high_id], references: [user_id], onDelete: Cascade)
-  conversation tbl_conversation?
+  user_low         tbl_user_master             @relation("match_low", fields: [user_low_id], references: [user_id], onDelete: Cascade)
+  user_high        tbl_user_master             @relation("match_high", fields: [user_high_id], references: [user_id], onDelete: Cascade)
+  conversation     tbl_conversation?
+  collection_items tbl_match_collection_item[]
 
   @@unique([user_low_id, user_high_id])
   @@index([user_high_id])
@@ -769,6 +974,82 @@ model tbl_conversation {
   messages    tbl_message[]
   calls       tbl_call[]
   attachments tbl_message_attachment[]
+  scheduled   tbl_scheduled_message[]
+  events      tbl_shared_event[]
+  memories    tbl_shared_memory[]
+  songs       tbl_shared_song[]
+  games       tbl_pair_game[]
+  challenges  tbl_pair_challenge[]
+  videos      tbl_chat_video[]
+}
+
+enum ScheduledMessageStatus {
+  waiting
+  sending
+  sent
+  failed
+}
+
+/// "Send later": a text one member wrote for later, sent by a sweep as a normal message (see
+/// chat/scheduledMessages.service.js). Sent and failed rows are removed after a month.
+model tbl_scheduled_message {
+  scheduled_id    BigInt                 @id @default(autoincrement())
+  conversation_id BigInt
+  sender_user_id  BigInt
+  /// AES-256-GCM, bound to the conversation like a message. Emptied once sent: the message itself holds the text.
+  body_enc        String
+  send_at         DateTime
+  status          ScheduledMessageStatus @default(waiting)
+  /// late, account, refused
+  fail_reason     String?
+  claimed_at      DateTime?
+  created_date    DateTime               @default(now())
+  updated_date    DateTime               @updatedAt
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  sender       tbl_user_master  @relation(fields: [sender_user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([status, send_at])
+  @@index([sender_user_id, conversation_id])
+  @@index([conversation_id])
+}
+
+/// Which incoming messages a member wants hidden until they choose to look. Private: the sender is never told.
+model tbl_message_filter {
+  user_id      BigInt   @id
+  /// AES-256-GCM JSON { offensive, money, contact, words: [...] }, bound to the member.
+  rules_enc    String
+  created_date DateTime @default(now())
+  updated_date DateTime @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+/// A member's own lists of their matches ("Coffee this week"). Private to them.
+model tbl_match_collection {
+  collection_id BigInt   @id @default(autoincrement())
+  user_id       BigInt
+  /// AES-256-GCM, bound to the member.
+  name_enc      String
+  created_date  DateTime @default(now())
+  updated_date  DateTime @updatedAt
+
+  user  tbl_user_master             @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  items tbl_match_collection_item[]
+
+  @@index([user_id])
+}
+
+model tbl_match_collection_item {
+  collection_id BigInt
+  match_id      BigInt
+  created_date  DateTime @default(now())
+
+  collection tbl_match_collection @relation(fields: [collection_id], references: [collection_id], onDelete: Cascade)
+  match      tbl_match_master     @relation(fields: [match_id], references: [match_id], onDelete: Cascade)
+
+  @@id([collection_id, match_id])
+  @@index([match_id])
 }
 
 /// One-to-one chat message (FR-MSG-01..07). The body is AES-256-GCM encrypted at rest
@@ -814,6 +1095,9 @@ model tbl_message {
   date_plan    tbl_date_plan?
   reactions    tbl_message_reaction[]
   stars        tbl_message_star[]
+  memory       tbl_shared_memory?
+  gift         tbl_gift_sent?
+  video        tbl_chat_video?
 
   @@unique([sender_user_id, client_message_id])
   @@index([conversation_id, message_id])
@@ -1537,6 +1821,8 @@ model tbl_city_master {
 
   waitlist tbl_city_waitlist[]
   invites  tbl_invite_code[]
+  offers   tbl_partner_offer[]
+  events   tbl_event[]
 
   @@unique([name, state_name])
   @@index([status])
@@ -1672,8 +1958,22 @@ model tbl_store_product {
   plan          tbl_subscription_plan?    @relation(fields: [plan_id], references: [plan_id])
   subscriptions tbl_user_subscription[]
   transactions  tbl_payment_transaction[]
+  bonuses       tbl_product_bonus[]
 
   @@unique([platform, store_product_id])
+}
+
+/// A bundle: credits that come with each purchase (and renewal) of a product, on top of the product itself.
+/// They are linked to the payment, so a refund takes them back.
+model tbl_product_bonus {
+  product_id   BigInt
+  credit_type  CreditType
+  quantity     Int
+  valid_months Int
+
+  product tbl_store_product @relation(fields: [product_id], references: [product_id], onDelete: Cascade)
+
+  @@id([product_id, credit_type])
 }
 
 model tbl_user_subscription {
@@ -1734,13 +2034,13 @@ model tbl_payment_transaction {
   @@index([user_id, purchased_at])
 }
 
-/// Boost and Super Like credits (FR-MON-05). Each grant is a row; using one takes from the grant that
+/// Boost, Super Like, gift and Spotlight credits (FR-MON-05). Each grant is a row; using one takes from the grant that
 /// expires first.
 model tbl_user_credit {
   credit_id      BigInt     @id @default(autoincrement())
   user_id        BigInt
   credit_type    CreditType
-  /// purchase, monthly_grant, admin_grant, rewards
+  /// purchase, bundle, monthly_grant, admin_grant, rewards
   source         String
   transaction_id BigInt?
   quantity       Int
@@ -1753,8 +2053,130 @@ model tbl_user_credit {
   user        tbl_user_master          @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
   transaction tbl_payment_transaction? @relation(fields: [transaction_id], references: [transaction_id])
   boosts      tbl_user_boost[]
+  spotlights  tbl_profile_spotlight[]
 
   @@index([user_id, credit_type, expires_at])
+}
+
+/// A profile shown in the labelled Spotlight row in Discover until ends_at.
+model tbl_profile_spotlight {
+  spotlight_id BigInt   @id @default(autoincrement())
+  user_id      BigInt
+  credit_id    BigInt
+  started_at   DateTime @default(now())
+  ends_at      DateTime
+
+  user   tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  credit tbl_user_credit @relation(fields: [credit_id], references: [credit_id])
+
+  @@index([ends_at])
+  @@index([user_id, ends_at])
+}
+
+/// The colours a member chose for their profile. Shown only while their plan includes it.
+model tbl_profile_theme {
+  user_id      BigInt   @id
+  theme_key    String   @db.VarChar(30)
+  updated_date DateTime @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+enum VouchStatus {
+  /// The link is out, nothing written yet.
+  invited
+  /// Written, and not on the profile until the member says so.
+  waiting
+  shown
+  hidden
+  /// By staff. The member can only delete it.
+  removed
+}
+
+/// What a friend wrote about a member, through a link and without an account (modules/vouches).
+model tbl_friend_vouch {
+  vouch_id     BigInt      @id @default(autoincrement())
+  user_id      BigInt
+  token_hash   String      @unique
+  status       VouchStatus @default(invited)
+  friend_name  String?     @db.VarChar(40)
+  relation     String?     @db.VarChar(20)
+  qualities    String[]
+  body         String?     @db.VarChar(1000)
+  /// Until when the link can be answered.
+  expires_at   DateTime
+  answered_at  DateTime?
+  created_date DateTime    @default(now())
+  updated_date DateTime    @updatedAt
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@index([user_id, status])
+  @@index([status, expires_at])
+}
+
+enum MysteryChoice {
+  yes
+  no
+}
+
+/// Mystery Match: the one person a member was introduced to on a day, without name or photo.
+model tbl_mystery_pick {
+  pick_id       BigInt         @id @default(autoincrement())
+  user_id       BigInt
+  other_user_id BigInt
+  /// The day in India.
+  pick_day      DateTime       @db.Date
+  choice        MysteryChoice?
+  decided_at    DateTime?
+  created_date  DateTime       @default(now())
+
+  user  tbl_user_master @relation("mystery_viewer", fields: [user_id], references: [user_id], onDelete: Cascade)
+  other tbl_user_master @relation("mystery_other", fields: [other_user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([user_id, pick_day])
+  @@index([pick_day, other_user_id])
+  @@index([other_user_id])
+}
+
+/// A gift members can send a match in the chat. Staff add and edit them. A gift has no cash value.
+model tbl_gift_item {
+  gift_id       BigInt   @id @default(autoincrement())
+  name          String   @db.VarChar(40)
+  /// One emoji.
+  art           String   @db.VarChar(16)
+  /// The card's colours: see TONES in modules/gifts/gifts.service.js.
+  tone          String   @db.VarChar(20)
+  /// Gift credits; 0 = free.
+  cost          Int
+  display_order Int      @default(0)
+  is_activated  Boolean  @default(true)
+  created_by    BigInt?
+  created_date  DateTime @default(now())
+  updated_date  DateTime @updatedAt
+
+  sent tbl_gift_sent[]
+
+  @@index([is_activated, display_order])
+}
+
+/// What was spent on each gift sent. The gift itself is a chat message; this row outlives it.
+model tbl_gift_sent {
+  sent_id        BigInt   @id @default(autoincrement())
+  gift_id        BigInt
+  /// Null once the account is deleted.
+  sender_user_id BigInt?
+  message_id     BigInt?  @unique
+  cost           Int
+  created_date   DateTime @default(now())
+
+  gift    tbl_gift_item    @relation(fields: [gift_id], references: [gift_id])
+  sender  tbl_user_master? @relation(fields: [sender_user_id], references: [user_id], onDelete: SetNull)
+  message tbl_message?     @relation(fields: [message_id], references: [message_id], onDelete: SetNull)
+
+  @@index([gift_id, created_date])
+  @@index([sender_user_id, created_date])
+  @@index([created_date])
 }
 
 /// A boost in use: the member is shown to more people until ends_at.
@@ -1765,11 +2187,39 @@ model tbl_user_boost {
   started_at DateTime @default(now())
   ends_at    DateTime
 
-  user   tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
-  credit tbl_user_credit @relation(fields: [credit_id], references: [credit_id])
+  user     tbl_user_master     @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  credit   tbl_user_credit     @relation(fields: [credit_id], references: [credit_id])
+  schedule tbl_boost_schedule?
 
   @@index([ends_at])
   @@index([user_id, ends_at])
+}
+
+enum BoostScheduleStatus {
+  waiting
+  starting
+  started
+  skipped
+}
+
+/// A Boost to start later. The credit is used only when it starts.
+model tbl_boost_schedule {
+  schedule_id  BigInt              @id @default(autoincrement())
+  user_id      BigInt
+  start_at     DateTime
+  status       BoostScheduleStatus @default(waiting)
+  /// no_credits, hidden, late
+  skip_reason  String?
+  boost_id     BigInt?             @unique
+  claimed_at   DateTime?
+  created_date DateTime            @default(now())
+  updated_date DateTime            @updatedAt
+
+  user  tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  boost tbl_user_boost? @relation(fields: [boost_id], references: [boost_id], onDelete: SetNull)
+
+  @@unique([user_id, start_at])
+  @@index([status, start_at])
 }
 
 /// Refund workflow: finance requests, a second person approves above the threshold (SRS §4 four-eyes).
@@ -1790,4 +2240,425 @@ model tbl_refund_request {
   decider     tbl_admin_user?         @relation("refund_decider", fields: [decided_by], references: [admin_id])
 
   @@index([status, created_date])
+}
+
+/// Two members who know each other: one gave the other a one-time code. Needed for a double date.
+model tbl_friend {
+  friend_id    BigInt   @id @default(autoincrement())
+  user_low_id  BigInt
+  user_high_id BigInt
+  created_date DateTime @default(now())
+
+  user_low  tbl_user_master @relation("friend_low", fields: [user_low_id], references: [user_id], onDelete: Cascade)
+  user_high tbl_user_master @relation("friend_high", fields: [user_high_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([user_low_id, user_high_id])
+  @@index([user_high_id])
+}
+
+/// The code a member gives a friend. One at a time, gone once used.
+model tbl_friend_code {
+  user_id      BigInt   @id
+  code_hash    String   @unique
+  expires_at   DateTime
+  created_date DateTime @default(now())
+
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+}
+
+/// A group chat: a Match Circle or a double date (see GroupKind).
+model tbl_group {
+  group_id        BigInt      @id @default(autoincrement())
+  kind            GroupKind
+  status          GroupStatus
+  owner_user_id   BigInt
+  /// AES-256-GCM, circles only.
+  name_enc        String?
+  last_message_at DateTime    @default(now())
+  ended_at        DateTime?
+  created_date    DateTime    @default(now())
+  updated_date    DateTime    @updatedAt
+
+  owner    tbl_user_master     @relation(fields: [owner_user_id], references: [user_id], onDelete: Cascade)
+  members  tbl_group_member[]
+  messages tbl_group_message[]
+  plans    tbl_group_plan[]
+
+  @@index([owner_user_id, status])
+  @@index([status, created_date])
+}
+
+model tbl_group_member {
+  group_id     BigInt
+  user_id      BigInt
+  status       GroupMemberStatus @default(invited)
+  /// Who asked them. The owner asked themselves.
+  invited_by   BigInt
+  /// Double dates: 1 = the owner and their match, 2 = the friend and theirs.
+  side         Int?
+  muted        Boolean           @default(false)
+  last_read_id BigInt            @default(0)
+  joined_at    DateTime?
+  created_date DateTime          @default(now())
+  updated_date DateTime          @updatedAt
+
+  group tbl_group       @relation(fields: [group_id], references: [group_id], onDelete: Cascade)
+  user  tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([group_id, user_id])
+  @@index([user_id, status])
+}
+
+model tbl_group_message {
+  group_message_id  BigInt    @id @default(autoincrement())
+  group_id          BigInt
+  sender_user_id    BigInt
+  /// text, or a line about the sender: joined, left or plan.
+  kind              String    @default("text")
+  /// AES-256-GCM, bound to the group.
+  body_enc          String?
+  safety_flags      String[]
+  client_message_id String?
+  unsent_at         DateTime?
+  created_date      DateTime  @default(now())
+
+  group  tbl_group       @relation(fields: [group_id], references: [group_id], onDelete: Cascade)
+  sender tbl_user_master @relation(fields: [sender_user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([sender_user_id, client_message_id])
+  @@index([group_id, group_message_id])
+}
+
+/// When and where a group meets. One at a time; everyone says for themselves whether they come.
+model tbl_group_plan {
+  plan_id          BigInt    @id @default(autoincrement())
+  group_id         BigInt
+  proposed_by      BigInt
+  activity         String
+  starts_at        DateTime
+  /// AES-256-GCM JSON { place, note }, bound to the group.
+  details_enc      String
+  called_off_at    DateTime?
+  reminder_sent_at DateTime?
+  created_date     DateTime  @default(now())
+
+  group    tbl_group               @relation(fields: [group_id], references: [group_id], onDelete: Cascade)
+  proposer tbl_user_master         @relation(fields: [proposed_by], references: [user_id], onDelete: Cascade)
+  answers  tbl_group_plan_answer[]
+
+  @@index([group_id, plan_id])
+  @@index([starts_at])
+}
+
+model tbl_group_plan_answer {
+  plan_id      BigInt
+  user_id      BigInt
+  coming       Boolean
+  updated_date DateTime @updatedAt
+
+  plan tbl_group_plan  @relation(fields: [plan_id], references: [plan_id], onDelete: Cascade)
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([plan_id, user_id])
+  @@index([user_id])
+}
+
+enum StoryStatus {
+  pending_upload
+  live
+}
+
+/// "Stories" (modules/stories): a photo with an optional line of text that only the member's matches see, for a
+/// day. The row and its file go when it is over; a reported one is copied into the report first.
+model tbl_story {
+  story_id       BigInt      @id @default(autoincrement())
+  user_id        BigInt
+  status         StoryStatus @default(pending_upload)
+  quarantine_key String      @unique
+  storage_key    String?     @unique
+  /// AES-256-GCM, bound to the story.
+  caption_enc    String?
+  width          Int?
+  height         Int?
+  created_date   DateTime    @default(now())
+  published_at   DateTime?
+  expires_at     DateTime?
+
+  user  tbl_user_master  @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  views tbl_story_view[]
+
+  @@index([user_id, expires_at])
+  @@index([expires_at])
+  @@index([created_date])
+}
+
+/// Who opened a story. Its owner sees this, and the app tells members so.
+model tbl_story_view {
+  story_id       BigInt
+  viewer_user_id BigInt
+  viewed_at      DateTime @default(now())
+
+  story  tbl_story       @relation(fields: [story_id], references: [story_id], onDelete: Cascade)
+  viewer tbl_user_master @relation(fields: [viewer_user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([story_id, viewer_user_id])
+  @@index([viewer_user_id])
+}
+
+enum ChatVideoStatus {
+  pending_upload
+  ready
+  rejected
+}
+
+/// A short video recorded in a chat (chat/chat.video.js). The message itself is a text, so app versions without
+/// video messages still say what arrived; this row has the file.
+model tbl_chat_video {
+  video_id         BigInt          @id @default(autoincrement())
+  conversation_id  BigInt
+  uploader_user_id BigInt
+  message_id       BigInt?         @unique
+  status           ChatVideoStatus @default(pending_upload)
+  quarantine_key   String          @unique
+  storage_key      String?         @unique
+  size_bytes       Int
+  width            Int?
+  height           Int?
+  duration_ms      Int
+  /// Recorded with a front camera that doesn't save what its preview showed: players turn it left to right.
+  mirrored         Boolean         @default(false)
+  /// clear | flagged | unchecked (FFMPEG_PATH isn't set), or why it was refused.
+  safety_check     String?         @db.VarChar(40)
+  created_date     DateTime        @default(now())
+
+  conversation tbl_conversation @relation(fields: [conversation_id], references: [conversation_id], onDelete: Cascade)
+  uploader     tbl_user_master  @relation(fields: [uploader_user_id], references: [user_id], onDelete: Cascade)
+  message      tbl_message?     @relation(fields: [message_id], references: [message_id], onDelete: SetNull)
+
+  @@index([conversation_id])
+  @@index([uploader_user_id, created_date])
+  @@index([status, created_date])
+}
+
+/// A club staff opened around an interest (modules/community). Members join and leave as they like.
+model tbl_club {
+  club_id       BigInt   @id @default(autoincrement())
+  name          String   @unique
+  about         String
+  /// Shown before somebody posts; null = only the community guidelines.
+  rules         String?
+  /// Material icon key from modules/masters/icons.json, like interests.
+  icon          String?
+  /// Members with this interest see the club first.
+  interest_id   BigInt?
+  display_order Int      @default(0)
+  /// Off: nobody sees it. What was written stays until it is switched on again.
+  is_activated  Boolean  @default(false)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime @default(now())
+  updated_date  DateTime @updatedAt
+
+  interest tbl_interest_master? @relation(fields: [interest_id], references: [interest_id], onDelete: SetNull)
+  members  tbl_club_member[]
+  posts    tbl_club_post[]
+  events   tbl_event[]
+
+  @@index([is_activated, display_order])
+  @@index([interest_id])
+}
+
+/// Others see how many have joined, never who.
+model tbl_club_member {
+  club_id      BigInt
+  user_id      BigInt
+  /// No notices about comments on one's own posts here.
+  muted        Boolean  @default(false)
+  last_seen_at DateTime @default(now())
+  joined_at    DateTime @default(now())
+
+  club tbl_club        @relation(fields: [club_id], references: [club_id], onDelete: Cascade)
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([club_id, user_id])
+  @@index([user_id])
+}
+
+enum ClubContentStatus {
+  pending_upload
+  live
+  removed
+}
+
+/// What a member wrote in a club, with or without a photo. Everyone in the club sees it, so it isn't encrypted.
+model tbl_club_post {
+  post_id        BigInt            @id @default(autoincrement())
+  club_id        BigInt
+  user_id        BigInt
+  status         ClubContentStatus @default(live)
+  body           String
+  quarantine_key String?           @unique
+  storage_key    String?           @unique
+  width          Int?
+  height         Int?
+  /// The app's own number for it, so sending it again doesn't post it twice.
+  client_id      String?           @db.VarChar(64)
+  /// Taken down by staff; kept while the member can appeal.
+  removed_at     DateTime?
+  created_date   DateTime          @default(now())
+
+  club     tbl_club             @relation(fields: [club_id], references: [club_id], onDelete: Cascade)
+  user     tbl_user_master      @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  likes    tbl_club_post_like[]
+  comments tbl_club_comment[]
+
+  @@unique([user_id, client_id])
+  @@index([club_id, status, post_id])
+  @@index([status, created_date])
+  @@index([user_id, created_date])
+}
+
+model tbl_club_post_like {
+  post_id      BigInt
+  user_id      BigInt
+  created_date DateTime @default(now())
+
+  post tbl_club_post   @relation(fields: [post_id], references: [post_id], onDelete: Cascade)
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([post_id, user_id])
+  @@index([user_id])
+}
+
+model tbl_club_comment {
+  comment_id   BigInt            @id @default(autoincrement())
+  post_id      BigInt
+  user_id      BigInt
+  status       ClubContentStatus @default(live)
+  body         String
+  client_id    String?           @db.VarChar(64)
+  removed_at   DateTime?
+  created_date DateTime          @default(now())
+
+  post tbl_club_post   @relation(fields: [post_id], references: [post_id], onDelete: Cascade)
+  user tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@unique([user_id, client_id])
+  @@index([post_id, status, comment_id])
+  @@index([status, created_date])
+  @@index([user_id, created_date])
+}
+
+/// suggested: a member's idea, seen by staff only. draft: staff are still writing it. live: members see it.
+enum EventStatus {
+  suggested
+  draft
+  live
+  cancelled
+  declined
+}
+
+/// A meetup in a public place (modules/community). Only staff publish one.
+model tbl_event {
+  event_id       BigInt      @id @default(autoincrement())
+  status         EventStatus @default(draft)
+  title          String
+  about          String
+  city_id        BigInt
+  /// The public place and its address.
+  place          String
+  starts_at      DateTime
+  ends_at        DateTime?
+  club_id        BigInt?
+  /// Null: no limit.
+  capacity       Int?
+  /// Who runs it, when that isn't Zuneio.
+  organiser      String?
+  /// The organiser's own page. Nothing is sold or paid through Zuneio.
+  ticket_url     String?
+  price_text     String?
+  /// Shown at the top between these two, labelled. Sponsored: somebody paid for that.
+  featured_from  DateTime?
+  featured_until DateTime?
+  is_sponsored   Boolean     @default(false)
+  /// Never shown to other members.
+  suggested_by   BigInt?
+  /// Told to the member whose suggestion wasn't taken up.
+  review_note    String?
+  published_at   DateTime?
+  cancelled_at   DateTime?
+  created_by     BigInt?
+  updated_by     BigInt?
+  created_date   DateTime    @default(now())
+  updated_date   DateTime    @updatedAt
+
+  city      tbl_city_master   @relation(fields: [city_id], references: [city_id])
+  club      tbl_club?         @relation(fields: [club_id], references: [club_id], onDelete: SetNull)
+  suggester tbl_user_master?  @relation(fields: [suggested_by], references: [user_id], onDelete: SetNull)
+  guests    tbl_event_guest[]
+
+  @@index([status, starts_at])
+  @@index([city_id, status, starts_at])
+  @@index([club_id])
+  @@index([suggested_by, created_date])
+}
+
+/// Members who said they are coming. Others see how many, never who. Deleted some time after the event.
+model tbl_event_guest {
+  event_id     BigInt
+  user_id      BigInt
+  /// When they were reminded, or joined so late that no reminder is needed.
+  reminded_at  DateTime?
+  created_date DateTime  @default(now())
+
+  event tbl_event       @relation(fields: [event_id], references: [event_id], onDelete: Cascade)
+  user  tbl_user_master @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+
+  @@id([event_id, user_id])
+  @@index([user_id])
+}
+
+enum OfferKind {
+  date
+  gift
+  other
+}
+
+/// Something a partner offers members, entered by staff (modules/offers). Nothing is sold or paid through Zuneio,
+/// and who looked at one is not stored, only how often.
+model tbl_partner_offer {
+  offer_id      BigInt    @id @default(autoincrement())
+  /// False: only staff see it.
+  is_published  Boolean   @default(false)
+  kind          OfferKind
+  partner       String
+  icon          String?
+  title         String
+  about         String
+  terms         String?
+  /// Null: everywhere.
+  city_id       BigInt?
+  /// What members show or type at the partner's.
+  code          String?
+  /// The partner's own page.
+  url           String?
+  starts_at     DateTime
+  ends_at       DateTime
+  /// The code and the page only for members whose plan has "partnerOffers".
+  plan_only     Boolean   @default(false)
+  /// The partner pays Zuneio for it, and members are told so.
+  is_paid       Boolean   @default(false)
+  display_order Int       @default(0)
+  opened_count  Int       @default(0)
+  used_count    Int       @default(0)
+  created_by    BigInt?
+  updated_by    BigInt?
+  created_date  DateTime  @default(now())
+  updated_date  DateTime  @updatedAt
+
+  /// A city that goes doesn't turn its offers into offers for everywhere.
+  city tbl_city_master? @relation(fields: [city_id], references: [city_id], onDelete: Restrict)
+
+  @@index([is_published, ends_at])
+  @@index([city_id])
 }

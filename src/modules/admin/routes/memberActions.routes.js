@@ -6,6 +6,7 @@ import { idParam, parse } from '../../../common/validate.js';
 import { notFound } from '../../../common/errors.js';
 import { audit } from '../../../common/audit.js';
 import { requirePermission } from '../../../middleware/adminAuth.js';
+import { CREDIT_TYPES, requireCreditType } from '../../billing/billing.service.js';
 import { revokeSession } from '../../auth/auth.service.js';
 import { notify } from '../../notifications/notifications.service.js';
 
@@ -68,7 +69,7 @@ memberActionsRouter.post('/users/:id/credits', requirePermission('billing.manage
   const userId = parse(idParam, req.params.id);
   const b = parse(
     z.object({
-      type: z.enum(['boost', 'super_like']),
+      type: z.enum(CREDIT_TYPES),
       quantity: z.number().int().min(1).max(100),
       validDays: z.number().int().min(1).max(365).default(30),
       reason: z.string().trim().min(3).max(500),
@@ -76,6 +77,7 @@ memberActionsRouter.post('/users/:id/credits', requirePermission('billing.manage
     req.body,
   );
   await memberOr404(userId);
+  await requireCreditType(b.type);
   const c = await prisma.tbl_user_credit.create({
     data: { user_id: userId, credit_type: b.type, quantity: b.quantity, remaining: b.quantity, source: 'admin_grant', expires_at: new Date(Date.now() + b.validDays * 86_400_000) },
   });

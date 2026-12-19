@@ -15,6 +15,7 @@ import { ageFromDob } from '../profiles/profile.helpers.js';
 import { isBlockedEitherWay } from '../discovery/discovery.service.js';
 import { analyzeMessage, isMassMessage, recordSignals, warningFor } from './chat.safety.js';
 import { decryptBody, messageContext } from './message.codec.js';
+import { isStoryReply, isVideo, storyOnMessage, VIDEO_TEXT, videoOnMessage } from './chat.cards.js';
 import { callOutcome, callSummary, durationSeconds } from '../calls/call.format.js';
 import { assertMediaAllowed, attachmentView, createAttachment, readyAttachment, resolveGif } from './chat.media.js';
 import { hasFeature, requireFeature } from '../billing/billing.service.js';
@@ -22,6 +23,8 @@ import * as dates from './chat.dates.js';
 import { ifMigrated } from '../../common/ifMigrated.js';
 import { planCalledOff } from '../safety/dateCheckin.service.js';
 import { activeNow, activeStatusOn } from './presence.js';
+import { applyFilter, filterFor, filterReason, HIDDEN_PREVIEW } from './messageFilter.js';
+import { coversChatPhotos } from '../privacy/privacy.service.js';
 
 /** FR-MSG-10: a fixed set, so reactions can't carry their own messages. */
 export const REACTIONS = ['❤️', '😂', '😮', '😢', '👍', '🔥'];
@@ -73,6 +76,14 @@ const callEntry = (c, viewerId) => ({
   durationSeconds: durationSeconds(c),
 });
 
+/** A gift (modules/gifts): a text message with the card's details beside it. The note is what follows the first line. */
+export const isGift = (m) => (m.kind ?? 'text') === 'text' && Boolean(m.gif?.gift);
+
+function giftOnMessage(m) {
+  const [, ...note] = (decryptBody(m) ?? '').split('\n');
+  return { ...m.gif.gift, note: note.join('\n') || null };
+}
+
 /** One line for a message: inbox previews and reply quotes. */
 export function snippet(m, viewerId) {
   if (m.is_deleted) return 'Message unavailable';
@@ -89,7 +100,8 @@ export function snippet(m, viewerId) {
     case 'date':
       return dates.dateSnippet(m.date_plan);
     default:
-      return text;
+      if (isVideo(m)) return VIDEO_TEXT;
+      return isGift(m) ? (text?.replace('\n', ' · ') ?? null) : text;
   }
 }
 
@@ -110,6 +122,9 @@ export function messageView(m, viewerId, receipts) {
       body: null,
       attachment: null,
       gif: null,
+      gift: null,
+      video: null,
+      story: null,
       date: null,
       replyTo: null,
       reactions: [],
@@ -137,6 +152,10 @@ export function messageView(m, viewerId, receipts) {
     body: m.call ? callSummary(m.call, viewerId) : kind === 'date' ? null : kind === 'text' ? decryptBody(m) : decryptBody(m) || null,
     attachment: kind === 'photo' || kind === 'voice' ? attachmentView(m.attachment, mine) : null,
     gif: kind === 'gif' ? m.gif : null,
+    gift: isGift(m) ? giftOnMessage(m) : null,
+    // A video recorded in the chat, or the story this message answers (see chat.cards.js).
+    video: isVideo(m) ? videoOnMessage(m, mine) : null,
+    story: isStoryReply(m) ? storyOnMessage(m, mine) : null,
     // "Plan a date" card: activity, time, place, and whether it was accepted (see chat.dates.js).
     date: kind === 'date' && m.date_plan ? dates.dateView(m.date_plan, m.conversation_id) : null,
     replyTo: m.reply_to && !m.reply_to.unsent_at
@@ -241,7 +260,7 @@ export async function listConversations(meId, { cursor, limit }) {
   });
 
   const ids = visible.map((c) => c.conversation_id);
-  const [unread, unreadTotal, seeReads] = await Promise.all([
+  const [unread, unreadTotal, seeReads, filter] = await Promise.all([
     ids.length
       ? prisma.tbl_message.groupBy({
           by: ['conversation_id'],
@@ -251,6 +270,7 @@ export async function listConversations(meId, { cursor, limit }) {
       : [],
     prisma.tbl_message.count({ where: { sender_user_id: { not: meId }, read_at: null, is_deleted: false, conversation: base } }),
     hasFeature(meId, 'readReceipts'),
+    filterFor(meId),
   ]);
   const unreadBy = new Map(unread.map((u) => [u.conversation_id, u._count._all]));
   if (ids.length) await markDelivered(meId, ids);
@@ -265,12 +285,13 @@ export async function listConversations(meId, { cursor, limit }) {
       const { me, other } = sides(c, meId);
       const lastMessage = c.messages[0];
       const view = lastMessage ? messageView(lastMessage, meId, seeReads && receiptsOn(me, other)) : null;
+      const hidden = view && !view.mine && !view.call && filterReason(filter, view.body) !== null;
       return {
         conversationId: c.conversation_id.toString(),
         matchId: c.match_id.toString(),
         matchedAt: c.match.matched_at,
         user: memberView(other),
-        lastMessage: view && { messageId: view.messageId, mine: view.mine, kind: view.kind, preview: snippet(lastMessage, meId)?.slice(0, 140) ?? null, createdAt: view.createdAt, status: view.status },
+        lastMessage: view && { messageId: view.messageId, mine: view.mine, kind: view.kind, preview: hidden ? HIDDEN_PREVIEW : snippet(lastMessage, meId)?.slice(0, 140) ?? null, createdAt: view.createdAt, status: view.status },
         unreadCount: unreadBy.get(c.conversation_id) ?? 0,
         muted: c.muted_user_ids.includes(meId),
         activeNow: active.has(other.user_id.toString()),
@@ -295,7 +316,7 @@ export async function getMessages(meId, conversationId, { before, after, limit }
   });
   const page = pageOf(rows, limit, (m) => m.message_id);
   await markDelivered(meId, [conversationId]);
-  const receipts = await receiptsFor(meId, me, other);
+  const [receipts, filter, cover] = await Promise.all([receiptsFor(meId, me, other), filterFor(meId), coversChatPhotos(meId)]);
   return {
     conversation: {
       conversationId: conv.conversation_id.toString(),
@@ -307,7 +328,7 @@ export async function getMessages(meId, conversationId, { before, after, limit }
       matchedAt: conv.match.matched_at,
     },
     nextCursor: page.nextCursor,
-    items: page.items.map((m) => messageView(m, meId, receipts)),
+    items: page.items.map((m) => coverPhoto(applyFilter(messageView(m, meId, receipts), filter), cover)),
   };
 }
 
@@ -331,7 +352,7 @@ export async function enforceSendLimits(user, conversationId, s) {
   }
 }
 
-async function findByClientId(meId, clientMessageId) {
+export async function findByClientId(meId, clientMessageId) {
   return prisma.tbl_message.findUnique({
     where: { sender_user_id_client_message_id: { sender_user_id: meId, client_message_id: clientMessageId } },
     include: messageInclude,
@@ -349,8 +370,11 @@ export async function startAttachment(user, conversationId, input) {
  * Sends a message (FR-MSG-01/02, 10, 13, 14): text; a photo (optionally with a caption) or voice note
  * uploaded with startAttachment; or a GIF. Any of them can reply to an earlier message. A retried send
  * with the same clientMessageId returns the original.
+ *
+ * `card` is for a text with something beside it (chat.cards.js): `prepare({ other, s })` checks it and returns the
+ * details to store (`gif`) and, if needed, `onCreated(tx, messageId)`; `fixedText` says the text is ours, not theirs.
  */
-export async function sendMessage(user, conversationId, { body, clientMessageId, attachmentId, gifId, replyToId }) {
+export async function sendMessage(user, conversationId, { body, clientMessageId, attachmentId, gifId, replyToId }, card = null) {
   const meId = user.user_id;
   const s = await getSettings();
   const text = normalizeBody(body ?? '');
@@ -370,7 +394,7 @@ export async function sendMessage(user, conversationId, { body, clientMessageId,
   if (replyToId) await requireFeature(meId, 'replies', 'Replying to a message is included with our paid plans. Upgrade to use it.');
   await enforceSendLimits(user, conversationId, s);
 
-  if (text && (await isMassMessage(meId, conversationId, text, s['messages.duplicate_conversation_limit']))) {
+  if (text && !card?.fixedText && (await isMassMessage(meId, conversationId, text, s['messages.duplicate_conversation_limit']))) {
     metrics.messagesBlocked.inc({ reason: 'mass_messaging' });
     await recordSignals(meId, conversationId, `refused-${Date.now()}`, ['mass_messaging']).catch((err) => logger.error({ err }, 'signal recording failed'));
     throw tooMany('MSG_DUPLICATE_LIMIT', 'You have sent this same message to a lot of people. Try writing something personal.', 3600);
@@ -379,7 +403,10 @@ export async function sendMessage(user, conversationId, { body, clientMessageId,
   let kind = 'text';
   let attachment = null;
   let gif = null;
-  if (attachmentId) {
+  let onCreated = null;
+  if (card) {
+    ({ gif, onCreated } = await card.prepare({ other, s }));
+  } else if (attachmentId) {
     await assertMediaAllowed(conversationId, other, s);
     attachment = await readyAttachment(meId, conversationId, attachmentId);
     kind = attachment.kind;
@@ -413,6 +440,7 @@ export async function sendMessage(user, conversationId, { body, clientMessageId,
         const linked = await tx.tbl_message_attachment.updateMany({ where: { attachment_id: attachment.attachment_id, message_id: null }, data: { message_id: created.message_id } });
         if (!linked.count) throw conflict('MEDIA_ALREADY_SENT', 'This was already sent');
       }
+      if (onCreated) await onCreated(tx, created.message_id);
       await tx.tbl_conversation.update({ where: { conversation_id: conversationId }, data: { last_message_at: created.created_date } });
       return tx.tbl_message.findUnique({ where: { message_id: created.message_id }, include: messageInclude });
     });
@@ -428,6 +456,13 @@ export async function sendMessage(user, conversationId, { body, clientMessageId,
   return { message: messageView(msg, meId, receipts), duplicate: false };
 }
 
+/** Privacy: "Cover photos in chat". A received photo or video starts covered, like one the check wasn't sure about, until they tap it. */
+export function coverPhoto(view, cover) {
+  if (!cover || view.mine) return view;
+  if (view.video && !view.video.covered) return { ...view, video: { ...view.video, covered: true, coveredByChoice: true } };
+  return view.attachment?.kind === 'photo' && !view.attachment.blurred ? { ...view, attachment: { ...view.attachment, blurred: true, coveredByChoice: true } } : view;
+}
+
 /** After a message is stored: realtime to both members, delivery receipt, notification, safety signals. */
 export async function deliverNewMessage({ msg, meId, conv, other, receipts, flags }) {
   const conversationId = msg.conversation_id;
@@ -437,7 +472,8 @@ export async function deliverNewMessage({ msg, meId, conv, other, receipts, flag
   const id = conversationId.toString();
   emitToUser(meId, 'message:new', { conversationId: id, message: messageView(msg, meId, receipts) });
   const sentAt = Date.now();
-  deliverToUser(other.user_id, 'message:new', { conversationId: id, message: messageView(msg, other.user_id, receipts) })
+  const theirs = coverPhoto(applyFilter(messageView(msg, other.user_id, receipts), await filterFor(other.user_id)), (msg.kind === 'photo' || isVideo(msg)) && (await coversChatPhotos(other.user_id)));
+  deliverToUser(other.user_id, 'message:new', { conversationId: id, message: theirs })
     .then(async (acks) => {
       if (!acks) return;
       metrics.messageDeliverySeconds.observe((Date.now() - sentAt) / 1000);
@@ -447,7 +483,8 @@ export async function deliverNewMessage({ msg, meId, conv, other, receipts, flag
     })
     .catch((err) => logger.warn({ err }, 'delivery acknowledgement failed'));
 
-  if (!conv.muted_user_ids.includes(other.user_id)) {
+  // Nothing for one their filter hides: it waits in the chat until they look.
+  if (!conv.muted_user_ids.includes(other.user_id) && !theirs.filtered) {
     // Generic wording only: lock screens never show message content (FR-NOTIF-03).
     await notify(other.user_id, { category: 'message', title: 'New message', body: 'You have a new message from a match.', deepLink: `zuneio://chat/${id}`, replaceUnread: true });
   }

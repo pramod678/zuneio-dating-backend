@@ -21,6 +21,8 @@ export const SETTING_DEFAULTS = {
   'discovery.ranking_v3_percent': 100,
   // Compatibility score on profiles and cards: 1 = shown, 0 = hidden.
   'compatibility.enabled': 1,
+  // The full report behind the score: 1 = on, for members whose plan includes it.
+  'compatibility.report_enabled': 1,
   // Writing help and ideas (bio, openers, replies, dates, profile tips). 0 turns all of it off.
   'ai.enabled': 1,
   // Requests one member can make in a day, across all of those.
@@ -28,6 +30,11 @@ export const SETTING_DEFAULTS = {
   // With AI_PROVIDER=anthropic: once the month's estimated cost reaches this many US dollars, the free
   // built-in ideas are used until next month. 0 = never call the paid model.
   'ai.monthly_budget_usd': 20,
+  // "Check my message" and the dating companion: 1 = on. Both also need ai.enabled.
+  'ai.draft_enabled': 1,
+  'ai.companion_enabled': 1,
+  // Translating messages and profiles. It happens on the member's phone; nothing is sent to this server.
+  'translation.enabled': 1,
   // "Check on me after this date": 1 = on. Off until staff have tried it with a real contact, because it emails
   // people outside the app and only works while the server is awake and EMAIL_PROVIDER can send.
   'safety.checkin_enabled': 0,
@@ -43,6 +50,94 @@ export const SETTING_DEFAULTS = {
   'rewards.invite_friend_points': 50,
   // Friends a member can earn for in 30 days; more wait for the next month.
   'rewards.invite_monthly_max': 20,
+  // Send later, the message filter, collections of matches and scheduled Boosts: 1 = on, 0 = off for everyone.
+  // Apart from the filter (free for all), members also need a plan that includes them.
+  'messages.scheduled_enabled': 1,
+  // Messages one member can have waiting at once.
+  'messages.scheduled_max': 10,
+  'messages.filter_enabled': 1,
+  'matches.collections_enabled': 1,
+  'matches.collections_max': 10,
+  'billing.boost_schedule_enabled': 1,
+  // Showing profile photos to matches only: 1 = members can choose it, 0 = nobody new can. Photos already blurred stay blurred.
+  'privacy.photo_blur_enabled': 1,
+  // Profile visitors: 1 = on, 0 = nothing is recorded or shown. Names also need a plan that includes them.
+  'visits.enabled': 1,
+  'visits.keep_days': 30,
+  // For two (a match's shared page): 1 = on, 0 = nothing new can be added or started. Adding also needs a plan that
+  // includes it (free by default); looking, answering and removing never do.
+  'pair.calendar_enabled': 1,
+  'pair.memories_enabled': 1,
+  'pair.games_enabled': 1,
+  'pair.challenges_enabled': 1,
+  'pair.playlist_enabled': 1,
+  // A YouTube video for two at the same moment, in YouTube's own player.
+  'pair.watch_enabled': 1,
+  // Coming events, memories and songs one match can keep (each).
+  'pair.items_max': 200,
+  // Profile themes: 1 = members whose plan includes them can choose one and others see it, 0 = the usual colours for everyone.
+  'profiles.themes_enabled': 1,
+  // Gifts in chat: 1 = on (once there is at least one gift, see Gifts), 0 = nobody can send one. Gifts already sent stay.
+  'gifts.enabled': 1,
+  'gifts.daily_max': 20,
+  'gifts.note_max': 140,
+  // The Spotlight row in Discover: 1 = on. How long one lasts, and how many profiles the row holds.
+  'spotlight.enabled': 1,
+  'spotlight.hours': 24,
+  'spotlight.slots': 10,
+  // Two members who both used a Super Like get their own celebration and badge: 1 = on.
+  'matches.super_enabled': 1,
+  // Members whose plan includes it come a little earlier in Discover: 1 = on. Points: a shared interest is worth 3, a Boost 5.
+  'discovery.priority_enabled': 1,
+  'discovery.priority_points': 2,
+  // What friends write on a member's profile (through a link): 1 = on. `shown_max`: how many a profile shows.
+  'vouches.enabled': 1,
+  'vouches.shown_max': 3,
+  'vouches.text_max': 300,
+  // Mystery Match, one person a day without name or photo: 1 = on. `per_person_max`: how many members can be introduced to the same person in a day.
+  'mystery.enabled': 1,
+  'mystery.per_person_max': 5,
+  // Groups of members: 1 = new ones can be started and joined, 0 = only those that exist go on.
+  // `circle_max`: how many matches a member can have in one circle. `open_max`: groups one member can have started at once.
+  'groups.circles_enabled': 1,
+  'groups.double_dates_enabled': 1,
+  'groups.circle_max': 8,
+  'groups.open_max': 5,
+  'groups.friends_max': 50,
+  // Voice rooms in groups: 1 = on (calls must be on as well). Each person's phone sends to every other, so `voice_max` stays small.
+  'groups.voice_enabled': 1,
+  'groups.voice_max': 6,
+  // Stories, a photo only matches see: 1 = on. `hours`: how long one lasts.
+  'stories.enabled': 1,
+  'stories.hours': 24,
+  'stories.per_day': 10,
+  'stories.caption_max': 120,
+  // Clubs, what members write in them, and meetups. Off until you switch them on: somebody has to look at new posts,
+  // reports and suggestions every day. Posts also need clubs; suggestions, tickets and featured events also need meetups.
+  'community.clubs_enabled': 0,
+  'community.clubs_join_max': 20,
+  'community.feed_enabled': 0,
+  'community.posts_per_day': 5,
+  'community.comments_per_day': 50,
+  // How long a new member only reads before writing in a club (days; 0 = at once).
+  'community.posts_after_days': 1,
+  'community.post_max': 1000,
+  'community.comment_max': 300,
+  'community.meetups_enabled': 0,
+  // Members can suggest an event; staff decide before anybody sees it.
+  'community.suggestions_enabled': 1,
+  'community.suggestions_per_month': 3,
+  // Events with the organiser's own ticket page. Nothing is paid through Zuneio.
+  'community.tickets_enabled': 0,
+  'community.featured_enabled': 1,
+  // Hours before an event that the people going are reminded.
+  'community.remind_hours': 3,
+  // What partners offer members, entered by staff: 1 = on. Hidden until an offer is live.
+  'offers.enabled': 1,
+  // Short videos recorded in a chat: 1 = on. They count towards messages.attachments_per_day, and wait for a reply like photos.
+  'messages.video_enabled': 1,
+  'messages.video_max_seconds': 30,
+  'messages.video_max_bytes': 20 * 1024 * 1024,
   'likes.free_daily_limit': 50,
   'likes.free_daily_super_likes': 1,
   'likes.burst_per_minute': 30,
@@ -166,9 +261,13 @@ export const SETTING_RANGES = {
   'discovery.max_photos': [1, 12],
   'discovery.require_all_photos': [0, 1],
   'compatibility.enabled': [0, 1],
+  'compatibility.report_enabled': [0, 1],
   'ai.enabled': [0, 1],
   'ai.daily_requests': [1, 1000],
   'ai.monthly_budget_usd': [0, 100_000],
+  'ai.draft_enabled': [0, 1],
+  'ai.companion_enabled': [0, 1],
+  'translation.enabled': [0, 1],
   'safety.checkin_enabled': [0, 1],
   'safety.checkin_grace_minutes': [10, 180],
   'rewards.enabled': [0, 1],
@@ -177,6 +276,67 @@ export const SETTING_RANGES = {
   'rewards.invite_points': [0, 100_000],
   'rewards.invite_friend_points': [0, 100_000],
   'rewards.invite_monthly_max': [1, 1000],
+  'messages.scheduled_enabled': [0, 1],
+  'messages.scheduled_max': [1, 100],
+  'messages.filter_enabled': [0, 1],
+  'matches.collections_enabled': [0, 1],
+  'matches.collections_max': [1, 50],
+  'billing.boost_schedule_enabled': [0, 1],
+  'privacy.photo_blur_enabled': [0, 1],
+  'visits.enabled': [0, 1],
+  'visits.keep_days': [7, 90],
+  'pair.calendar_enabled': [0, 1],
+  'pair.memories_enabled': [0, 1],
+  'pair.games_enabled': [0, 1],
+  'pair.challenges_enabled': [0, 1],
+  'pair.playlist_enabled': [0, 1],
+  'pair.watch_enabled': [0, 1],
+  'pair.items_max': [10, 1000],
+  'profiles.themes_enabled': [0, 1],
+  'gifts.enabled': [0, 1],
+  'gifts.daily_max': [1, 500],
+  'gifts.note_max': [1, 500],
+  'spotlight.enabled': [0, 1],
+  'spotlight.hours': [1, 168],
+  'spotlight.slots': [1, 30],
+  'matches.super_enabled': [0, 1],
+  'discovery.priority_enabled': [0, 1],
+  // Less than a Boost, so a plan never outranks one.
+  'discovery.priority_points': [1, 4],
+  'vouches.enabled': [0, 1],
+  'vouches.shown_max': [1, 10],
+  'vouches.text_max': [50, 1000],
+  'mystery.enabled': [0, 1],
+  'mystery.per_person_max': [1, 100],
+  'groups.circles_enabled': [0, 1],
+  'groups.double_dates_enabled': [0, 1],
+  'groups.circle_max': [3, 20],
+  'groups.open_max': [1, 50],
+  'groups.friends_max': [1, 500],
+  'groups.voice_enabled': [0, 1],
+  'groups.voice_max': [2, 8],
+  'stories.enabled': [0, 1],
+  'stories.hours': [1, 72],
+  'stories.per_day': [1, 100],
+  'stories.caption_max': [20, 500],
+  'community.clubs_enabled': [0, 1],
+  'community.clubs_join_max': [1, 200],
+  'community.feed_enabled': [0, 1],
+  'community.posts_per_day': [1, 100],
+  'community.comments_per_day': [1, 1000],
+  'community.posts_after_days': [0, 30],
+  'community.post_max': [100, 5000],
+  'community.comment_max': [50, 2000],
+  'community.meetups_enabled': [0, 1],
+  'community.suggestions_enabled': [0, 1],
+  'community.suggestions_per_month': [1, 50],
+  'community.tickets_enabled': [0, 1],
+  'community.featured_enabled': [0, 1],
+  'community.remind_hours': [1, 48],
+  'offers.enabled': [0, 1],
+  'messages.video_enabled': [0, 1],
+  'messages.video_max_seconds': [5, 120],
+  'messages.video_max_bytes': [1_000_000, 100_000_000],
   'media.auto_approve_mode': [0, 2],
   'profile.name_max': TEXT,
   'profile.pronouns_max': TEXT,

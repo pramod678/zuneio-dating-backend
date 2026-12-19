@@ -18,7 +18,7 @@ import { messageContext } from './message.codec.js';
  */
 export const DATE_ACTIVITIES = ['coffee', 'drinks', 'dinner', 'walk', 'activity', 'video'];
 
-const ACTIVITY_LABEL = {
+export const ACTIVITY_LABEL = {
   coffee: 'Coffee',
   drinks: 'Drinks',
   dinner: 'Dinner',

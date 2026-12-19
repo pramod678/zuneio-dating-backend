@@ -25,8 +25,10 @@ export function photoUrl(media) {
  * What another member may see. Never includes DOB, contact details, coordinates or
  * unapproved media (FR-PROF-*, FR-MSG-06, QA §13). Fields the member hid (FR-PROF-08) come back
  * empty, the same as fields they never filled in, so hiding is not itself visible.
+ * The other options come from profileExtras.js.
+ * `blurred` (see privacy/photoBlur.js): media_id → the blurred copy to show instead; a photo without one is left out.
  */
-export function publicProfile(user, { viewerInterestIds = new Set(), distanceBand = null, visiting = null } = {}) {
+export function publicProfile(user, { viewerInterestIds = new Set(), distanceBand = null, visiting = null, blurred = null, theme = null, vouches = [] } = {}) {
   const p = user.profile;
   const hidden = new Set(user.visibility?.hidden_fields ?? []);
   const shown = (field, value) => (hidden.has(field) ? null : value);
@@ -57,7 +59,13 @@ export function publicProfile(user, { viewerInterestIds = new Set(), distanceBan
     prompts: user.prompt_answers
       .filter((a) => a.moderation_status === 'approved')
       .map((a) => ({ promptId: a.prompt_id.toString(), prompt: a.prompt.prompt_text, answer: a.answer_text })),
-    photos: user.media.map((m) => ({ id: m.media_id.toString(), url: photoUrl(m) })),
+    photos: user.media.filter((m) => !blurred || blurred.has(m.media_id)).map((m) => ({ id: m.media_id.toString(), url: blurred ? storage.createPublicUrl(blurred.get(m.media_id)) : photoUrl(m) })),
+    // They show their photos clearly only to matches.
+    photosBlurred: Boolean(blurred),
+    // The colours they chose (profiles/themes.js), or null for the usual ones.
+    theme,
+    // What friends wrote and the member chose to show (modules/vouches).
+    vouches,
   };
 }
 

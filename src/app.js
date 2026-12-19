@@ -18,6 +18,7 @@ import { apiRouter } from './routes/index.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
 import { invitePageRouter } from './modules/growth/invitePage.routes.js';
 import { contactPageRouter } from './modules/safety/contactPage.routes.js';
+import { vouchPageRouter } from './modules/vouches/vouchPage.routes.js';
 
 export function createApp() {
   const app = express();
@@ -34,8 +35,8 @@ export function createApp() {
       customProps: (req, res) => ({ requestId: res.locals.requestId }),
       // Method, path and status only: no headers, bodies or query strings in logs.
       serializers: {
-        // The key in a safety contact's link works like a password, so it stays out of the logs.
-        req: (req) => ({ method: req.method, url: req.url.split('?')[0].replace(/^(\/safety-contact\/).+/, '$1[key]') }),
+        // The keys in a safety contact's and a friend's link work like passwords, so they stay out of the logs.
+        req: (req) => ({ method: req.method, url: req.url.split('?')[0].replace(/^(\/(?:safety-contact|vouch)\/).+/, '$1[key]') }),
         res: (res) => ({ statusCode: res.statusCode }),
       },
     }),
@@ -88,6 +89,8 @@ export function createApp() {
 
   // A trusted contact's own page, opened from an email (no account).
   app.use('/safety-contact', contactPageRouter);
+  // Where a friend writes about a member (no account).
+  app.use('/vouch', vouchPageRouter);
   // What an invite link shared on social media opens.
   app.use('/i', invitePageRouter);
 

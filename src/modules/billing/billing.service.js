@@ -5,6 +5,7 @@ import { getSettings } from '../../common/settings.js';
 import { audit } from '../../common/audit.js';
 import { billingProvider, razorpay } from '../../providers/index.js';
 import { env } from '../../config/env.js';
+import { ifMigrated, tableReady } from '../../common/ifMigrated.js';
 import { notify } from '../notifications/notifications.service.js';
 
 /**
@@ -20,6 +21,38 @@ export const FEATURE_KEYS = [
   'incognito',
   'advancedFilters',
   'travelMode',
+  'scheduledMessages',
+  'matchCollections',
+  'boostSchedule',
+  'profileVisitors',
+  'profileThemes',
+  'priorityDiscovery',
+  'compatibilityReport',
+  // Short videos recorded in a chat. Storage and traffic cost money, so it needs a plan unless staff make it free.
+  'videoMessages',
+  // Help with dating: free by default, see FREE_UNTIL_SET.
+  'translation',
+  'draftFeedback',
+  'companion',
+  // One introduction a day without name or photo: free by default, see FREE_UNTIL_SET.
+  'mysteryMatch',
+  // Groups (src/modules/groups): starting one; joining never needs a plan. Free by default, see FREE_UNTIL_SET.
+  'matchCircles',
+  'voiceRooms',
+  'doubleDate',
+  // A photo for a day, for matches only: free by default, see FREE_UNTIL_SET.
+  'stories',
+  // Joining a club and saying yes to a meetup (src/modules/community): free by default, see FREE_UNTIL_SET.
+  'clubs',
+  'meetups',
+  // Partner offers that staff kept for plans (src/modules/offers).
+  'partnerOffers',
+  // For two (src/modules/pair): free by default, see FREE_UNTIL_SET.
+  'coupleCalendar',
+  'sharedMemories',
+  'pairGames',
+  'pairChallenges',
+  'sharedPlaylist',
   // Calls and chat (FR-MSG-09/10/13/14/15): free by default, and administrators can move any of them to paid plans.
   'voiceCalls',
   'videoCalls',
@@ -34,9 +67,15 @@ export const FEATURE_KEYS = [
 /** The plan row that sets what members without a subscription get. It has no store products. */
 export const FREE_PLAN_KEY = 'free';
 
+/**
+ * Features added after launch that are free unless staff decide otherwise: until the Free plan's row says
+ * something about one, it counts as included. Any other feature it doesn't mention counts as not included.
+ */
+const FREE_UNTIL_SET = new Set(['coupleCalendar', 'sharedMemories', 'pairGames', 'pairChallenges', 'sharedPlaylist', 'translation', 'draftFeedback', 'companion', 'mysteryMatch', 'matchCircles', 'doubleDate', 'voiceRooms', 'stories', 'clubs', 'meetups']);
+
 /** Used only if the Free plan row is missing: what was free before plans could control it. */
 export const FREE_DEFAULT_FEATURES = Object.freeze(
-  Object.fromEntries(FEATURE_KEYS.map((k) => [k, !['seeWhoLiked', 'rewind', 'incognito', 'advancedFilters', 'travelMode'].includes(k)])),
+  Object.fromEntries(FEATURE_KEYS.map((k) => [k, !['seeWhoLiked', 'rewind', 'incognito', 'advancedFilters', 'travelMode', 'scheduledMessages', 'matchCollections', 'boostSchedule', 'profileVisitors', 'profileThemes', 'priorityDiscovery', 'compatibilityReport', 'videoMessages', 'partnerOffers'].includes(k)])),
 );
 
 /** Member-facing names, for upgrade messages. */
@@ -46,6 +85,30 @@ export const FEATURE_NAMES = {
   incognito: 'Incognito',
   advancedFilters: 'Advanced filters',
   travelMode: 'Travel mode',
+  scheduledMessages: 'Sending messages later',
+  matchCollections: 'Match collections',
+  boostSchedule: 'Scheduling a Boost',
+  profileVisitors: 'Seeing who visited your profile',
+  profileThemes: 'Profile themes',
+  priorityDiscovery: 'Being shown earlier in Discover',
+  compatibilityReport: 'The full compatibility report',
+  translation: 'Translation',
+  draftFeedback: 'Checking a message before you send it',
+  companion: 'The dating companion',
+  mysteryMatch: 'Mystery Match',
+  matchCircles: 'Starting a circle',
+  voiceRooms: 'Opening a voice room',
+  doubleDate: 'Starting a double date',
+  stories: 'Sharing stories',
+  clubs: 'Joining a club',
+  meetups: 'Going to an event',
+  partnerOffers: 'This partner offer',
+  videoMessages: 'Video messages',
+  coupleCalendar: 'Adding to your shared calendar',
+  sharedMemories: 'Saving shared memories',
+  pairGames: 'Starting a game together',
+  pairChallenges: 'Starting challenges for two',
+  sharedPlaylist: 'Adding songs to your playlist',
   voiceCalls: 'Voice calls',
   videoCalls: 'Video calls',
   chatPhotos: 'Sending photos',
@@ -76,13 +139,21 @@ export function planEntitlements(raw = {}) {
   };
 }
 
+/** The same for a plan row ({ plan_key, entitlements }): the Free plan also has what is free until set. */
+export function planBenefits(plan) {
+  const raw = plan.entitlements ?? {};
+  const e = planEntitlements(raw);
+  if (plan.plan_key === FREE_PLAN_KEY) for (const k of FREE_UNTIL_SET) e[k] = raw[k] ?? true;
+  return e;
+}
+
 const liveWhere = (now) => ({ status: { in: LIVE }, OR: [{ expires_at: { gt: now } }, { grace_until: { gt: now } }] });
 
 /** The Free plan's features: what every member gets, with or without a subscription. */
 export async function freeFeatures(db = prisma) {
-  const row = await db.tbl_subscription_plan.findUnique({ where: { plan_key: FREE_PLAN_KEY }, select: { entitlements: true } });
+  const row = await db.tbl_subscription_plan.findUnique({ where: { plan_key: FREE_PLAN_KEY }, select: { plan_key: true, entitlements: true } });
   if (!row) return { ...FREE_DEFAULT_FEATURES };
-  const e = planEntitlements(row.entitlements);
+  const e = planBenefits(row);
   return Object.fromEntries(FEATURE_KEYS.map((k) => [k, e[k]]));
 }
 
@@ -125,6 +196,26 @@ export function subscriptionView(sub) {
   };
 }
 
+/** Features some plan on offer (or the Free plan) includes. The app hides the rest: nobody could get them. */
+export async function offeredFeatures() {
+  const plans = (await prisma.tbl_subscription_plan.findMany({ where: { is_activated: true }, select: { plan_key: true, entitlements: true } })).map(planBenefits);
+  return new Set(FEATURE_KEYS.filter((k) => plans.some((p) => p[k])));
+}
+
+/** Which of these members' plans include a feature, for lists: one query however many there are. */
+export async function membersWithFeature(ids, feature, now = new Date()) {
+  if (!ids.length) return new Set();
+  if ((await freeFeatures())[feature]) return new Set(ids);
+  const subs = await prisma.tbl_user_subscription.findMany({
+    where: { user_id: { in: ids }, plan: { plan_key: { not: FREE_PLAN_KEY } }, ...liveWhere(now) },
+    select: { user_id: true, plan: { select: { tier: true, entitlements: true } } },
+  });
+  // As in entitlementsFor: the highest live plan decides.
+  const best = new Map();
+  for (const x of subs) if (!best.has(x.user_id) || best.get(x.user_id).tier < x.plan.tier) best.set(x.user_id, x.plan);
+  return new Set([...best].filter(([, plan]) => planEntitlements(plan.entitlements)[feature]).map(([id]) => id));
+}
+
 export async function hasFeature(userId, feature) {
   return (await entitlementsFor(userId)).features[feature] === true;
 }
@@ -139,6 +230,29 @@ export async function requireFeature(userId, feature, message) {
 
 // ─────────────────────────────────────────────── Credits (FR-MON-05)
 
+/** One and several of each kind, in the words members see. */
+const CREDIT_NAMES = {
+  boost: ['Boost', 'Boosts'],
+  super_like: ['Super Like', 'Super Likes'],
+  gift: ['gift credit', 'gift credits'],
+  spotlight: ['Spotlight', 'Spotlights'],
+};
+export const CREDIT_TYPES = Object.keys(CREDIT_NAMES);
+/** The first two kinds. App versions from before the others call anything that isn't a Boost a Super Like. */
+const FIRST_CREDITS = ['boost', 'super_like'];
+/** Made by the same migration as the newer kinds, so it tells whether the database knows them. */
+const NEWER_CREDITS_TABLE = 'tbl_product_bonus';
+export const isNewerCredit = (type) => !FIRST_CREDITS.includes(type);
+
+/** Before staff sell or give bundles and the newer credits: the server may be running ahead of its database change. */
+export async function requireNewerCredits() {
+  if (!(await tableReady(NEWER_CREDITS_TABLE))) throw conflict('NOT_MIGRATED', 'Run the database change on the server first (npm run db:deploy)');
+}
+export const requireCreditType = async (type) => (isNewerCredit(type) ? requireNewerCredits() : undefined);
+
+/** "5 Boosts", "1 Super Like". */
+export const creditText = (type, quantity) => `${quantity} ${CREDIT_NAMES[type]?.[quantity === 1 ? 0 : 1] ?? type}`;
+
 export async function creditBalances(userId, now = new Date(), db = prisma) {
   const rows = await db.tbl_user_credit.groupBy({
     by: ['credit_type'],
@@ -151,7 +265,7 @@ export async function creditBalances(userId, now = new Date(), db = prisma) {
     orderBy: { expires_at: 'asc' },
     select: { expires_at: true },
   });
-  return { boost: of('boost'), superLike: of('super_like'), nextExpiry: next?.expires_at ?? null };
+  return { boost: of('boost'), superLike: of('super_like'), gift: of('gift'), spotlight: of('spotlight'), nextExpiry: next?.expires_at ?? null };
 }
 
 /** Takes one credit from the grant that expires first. Returns the credit row, or null if none left. */
@@ -168,10 +282,54 @@ export async function consumeCredit(db, userId, type, now = new Date()) {
   return null;
 }
 
+/**
+ * Takes several credits at once, from the grants that expire first: all of them or none. Runs in the caller's
+ * transaction, holding a lock, so two at the same moment can't both count the same credits. True if it had enough.
+ */
+export async function consumeCredits(tx, userId, type, quantity, now = new Date()) {
+  if (quantity <= 0) return true;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${7_206_037}::int, ${Number(userId % 2147483647n)}::int)`;
+  const grants = await tx.tbl_user_credit.findMany({
+    where: { user_id: userId, credit_type: type, revoked_at: null, remaining: { gt: 0 }, expires_at: { gt: now } },
+    orderBy: [{ expires_at: 'asc' }, { credit_id: 'asc' }],
+  });
+  if (grants.reduce((sum, g) => sum + g.remaining, 0) < quantity) return false;
+  let left = quantity;
+  for (const g of grants) {
+    if (!left) break;
+    const take = Math.min(left, g.remaining);
+    const { count } = await tx.tbl_user_credit.updateMany({ where: { credit_id: g.credit_id, revoked_at: null, remaining: { gte: take } }, data: { remaining: { decrement: take } } });
+    // Revoked (a refund) while this ran: undo everything and let them try again.
+    if (!count) throw conflict('BILLING_CREDITS_CHANGED', 'Your credits just changed. Please try again.');
+    left -= take;
+  }
+  return true;
+}
+
 export async function grantCredits(db, { userId, type, quantity, source, transactionId, expiresAt }) {
   return db.tbl_user_credit.create({
     data: { user_id: userId, credit_type: type, quantity, remaining: quantity, source, transaction_id: transactionId ?? null, expires_at: expiresAt },
   });
+}
+
+/** How long a pack's credits can be used; shown to members before they pay. */
+const validMonths = (product) => product.credit_valid_months ?? 12;
+
+/** Bundles: product_id → the credits that come with it. Read outside transactions (see ifMigrated). */
+export async function bonusesOf(productIds) {
+  const rows = productIds.length ? await ifMigrated(() => prisma.tbl_product_bonus.findMany({ where: { product_id: { in: productIds } }, orderBy: { credit_type: 'asc' } }), []) : [];
+  const by = new Map();
+  for (const r of rows) by.set(r.product_id, [...(by.get(r.product_id) ?? []), r]);
+  return by;
+}
+
+export const bonusView = (rows = []) => rows.map((b) => ({ creditType: b.credit_type, quantity: b.quantity, validMonths: b.valid_months }));
+
+/** A bundle's extra credits, linked to the payment: one refund takes back everything it bought. */
+async function grantBonuses(tx, bonuses = [], { userId, transactionId, now }) {
+  for (const b of bonuses) {
+    await grantCredits(tx, { userId, type: b.credit_type, quantity: b.quantity, source: 'bundle', transactionId, expiresAt: new Date(now.getTime() + b.valid_months * 30 * DAY) });
+  }
 }
 
 /** Gold-style monthly boosts: once per 30 days while the subscription is live. */
@@ -195,6 +353,8 @@ export async function memberCatalogue(platform) {
     orderBy: [{ display_order: 'asc' }, { tier: 'asc' }],
   });
   const packs = await prisma.tbl_store_product.findMany({ where: { is_activated: true, kind: 'consumable', ...(platform ? { platform } : {}) }, orderBy: { product_id: 'asc' } });
+  const bonuses = await bonusesOf([...plans.flatMap((p) => p.products), ...packs].map((x) => x.product_id));
+  const packView = (x) => ({ productId: x.store_product_id, platform: x.platform, creditType: x.credit_type, quantity: x.credit_quantity, validMonths: validMonths(x), bonus: bonusView(bonuses.get(x.product_id)), ...priceOf(x) });
   return {
     // The store shows the real price, renewal terms and trial before purchase (SRS §3.7). Razorpay
     // products carry their price here, and checkout shows it again before payment.
@@ -209,9 +369,11 @@ export async function memberCatalogue(platform) {
         description: p.description,
         tier: p.tier,
         benefits: planEntitlements(p.entitlements),
-        products: p.products.map((x) => ({ productId: x.store_product_id, platform: x.platform, billingPeriod: x.billing_period, ...priceOf(x) })),
+        products: p.products.map((x) => ({ productId: x.store_product_id, platform: x.platform, billingPeriod: x.billing_period, bonus: bonusView(bonuses.get(x.product_id)), ...priceOf(x) })),
       })),
-    packs: packs.map((x) => ({ productId: x.store_product_id, platform: x.platform, creditType: x.credit_type, quantity: x.credit_quantity, ...priceOf(x) })),
+    packs: packs.filter((x) => !isNewerCredit(x.credit_type)).map(packView),
+    // Apart, because older app versions would call these Super Likes.
+    extraPacks: packs.filter((x) => isNewerCredit(x.credit_type)).map(packView),
   };
 }
 
@@ -246,6 +408,7 @@ export async function verifyPurchase(user, { platform, productId, purchaseToken 
   }
 
   const now = new Date();
+  const bonuses = owner ? [] : (await bonusesOf([product.product_id])).get(product.product_id);
   await prisma.$transaction(async (tx) => {
     if (owner) return; // already recorded for this member
     let subscriptionId = null;
@@ -292,7 +455,7 @@ export async function verifyPurchase(user, { platform, productId, purchaseToken 
       },
     });
     if (product.kind === 'consumable') {
-      const months = product.credit_valid_months ?? 12;
+      const months = validMonths(product);
       await grantCredits(tx, {
         userId: user.user_id,
         type: product.credit_type,
@@ -302,6 +465,7 @@ export async function verifyPurchase(user, { platform, productId, purchaseToken 
         expiresAt: new Date(now.getTime() + months * 30 * DAY),
       });
     }
+    await grantBonuses(tx, bonuses, { userId: user.user_id, transactionId: t.transaction_id, now });
     await audit(
       { actorType: 'user', actorId: user.user_id, action: 'billing.purchase_verified', objectType: 'transaction', objectId: t.transaction_id, metadata: { platform, productId, restoring, test: v.testPurchase === true }, req },
       tx,
@@ -337,10 +501,12 @@ export async function createRazorpayOrder(user, productId) {
   const product = await prisma.tbl_store_product.findUnique({ where: { platform_store_product_id: { platform: 'razorpay', store_product_id: productId } }, include: { plan: true } });
   const sellable = product?.is_activated && product.price_minor > 0 && product.currency && (product.kind === 'consumable' || (product.plan?.is_activated && product.plan.plan_key !== FREE_PLAN_KEY));
   if (!sellable) throw badRequest('BILLING_UNKNOWN_PRODUCT', 'This product isn’t available');
-  const description =
+  const bonus = ((await bonusesOf([product.product_id])).get(product.product_id) ?? []).map((b) => ` + ${creditText(b.credit_type, b.quantity)}`).join('');
+  const main =
     product.kind === 'subscription'
       ? `${product.plan.name} · ${{ P1W: '1 week', P1M: '1 month', P3M: '3 months', P6M: '6 months', P1Y: '1 year' }[product.billing_period] ?? product.billing_period}`
-      : `${product.credit_quantity} ${product.credit_type === 'boost' ? 'Boosts' : 'Super Likes'}`;
+      : creditText(product.credit_type, product.credit_quantity);
+  const description = `${main}${bonus}`;
   const order = await razorpay.createOrder({
     amountMinor: product.price_minor,
     currency: product.currency,
@@ -394,6 +560,7 @@ export async function applyStoreEvent(platform, { originalTransactionId, storeTr
     logger.warn({ platform, event }, 'store event for an unknown subscription');
     return { applied: false };
   }
+  const bonuses = sub && event === 'renewed' ? (await bonusesOf([sub.product_id])).get(sub.product_id) : [];
   await prisma.$transaction(async (tx) => {
     if (sub) {
       const data = { last_verified_at: now };
@@ -406,9 +573,10 @@ export async function applyStoreEvent(platform, { originalTransactionId, storeTr
       if (event === 'renewed' && storeTransactionId) {
         const seen = await tx.tbl_payment_transaction.findUnique({ where: { platform_store_transaction_id: { platform, store_transaction_id: storeTransactionId } } });
         if (!seen) {
-          await tx.tbl_payment_transaction.create({
+          const renewal = await tx.tbl_payment_transaction.create({
             data: { user_id: sub.user_id, product_id: sub.product_id, subscription_id: sub.subscription_id, platform, store_transaction_id: storeTransactionId, kind: 'renewal', purchased_at: now, test_purchase: platform === 'dev' },
           });
+          await grantBonuses(tx, bonuses, { userId: sub.user_id, transactionId: renewal.transaction_id, now });
         }
         await grantMonthlyCredits(tx, { ...sub, status: 'active' }, now);
       }
@@ -483,7 +651,8 @@ export async function boostedIds(ids, now = new Date()) {
   return new Set(rows.map((r) => r.user_id));
 }
 
-export async function startBoost(user, req) {
+/** `onStart(tx, boost)` runs in the same transaction, so what it records and the credit used always agree. */
+export async function startBoost(user, req, onStart) {
   const now = new Date();
   if (await activeBoost(user.user_id, now)) throw conflict('BILLING_BOOST_ACTIVE', 'Your boost is already running');
   const s = await getSettings();
@@ -492,6 +661,7 @@ export async function startBoost(user, req) {
     if (!credit) throw badRequest('BILLING_NO_CREDITS', 'You don’t have any boosts left');
     const b = await tx.tbl_user_boost.create({ data: { user_id: user.user_id, credit_id: credit.credit_id, ends_at: new Date(now.getTime() + s['billing.boost_minutes'] * 60_000) } });
     await audit({ actorType: 'user', actorId: user.user_id, action: 'billing.boost_started', objectType: 'boost', objectId: b.boost_id, req }, tx);
+    await onStart?.(tx, b);
     return b;
   });
   return { boostId: boost.boost_id.toString(), startedAt: boost.started_at, endsAt: boost.ends_at };
@@ -552,7 +722,7 @@ export async function purchaseHistory(userId) {
   const rows = await prisma.tbl_payment_transaction.findMany({ where: { user_id: userId }, include: { product: { include: { plan: true } } }, orderBy: { transaction_id: 'desc' }, take: 50 });
   return rows.map((t) => ({
     transactionId: t.transaction_id.toString(),
-    product: t.product.kind === 'subscription' ? t.product.plan?.name : `${t.product.credit_quantity} ${t.product.credit_type === 'boost' ? 'Boosts' : 'Super Likes'}`,
+    product: t.product.kind === 'subscription' ? t.product.plan?.name : creditText(t.product.credit_type, t.product.credit_quantity),
     kind: t.kind,
     platform: t.platform,
     status: t.status,

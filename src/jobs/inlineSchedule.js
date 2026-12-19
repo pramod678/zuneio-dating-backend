@@ -14,10 +14,12 @@ const SWEEPS = {
   'verification.sweep': 2 * 60_000,
   'media.sweep': 5 * 60_000,
   'travel.sweep': 10 * 60_000,
-  // Each reminder, and each "you earned points", goes out once, from whichever process claims it. One that can
+  'visits.sweep': 6 * 60 * 60_000,
+  'stories.sweep': 10 * 60_000,
+  // Each reminder, message sent later and "you earned points" goes out once, from whichever process claims it. One that can
   // only print notifications (a developer's computer on the shared database) must not claim them from the
   // server that can send them.
-  ...(env.PUSH_PROVIDER === 'console' ? {} : { 'checkins.sweep': 2 * 60_000, 'dates.sweep': 5 * 60_000, 'invites.sweep': 10 * 60_000 }),
+  ...(env.PUSH_PROVIDER === 'console' ? {} : { 'checkins.sweep': 2 * 60_000, 'messages.scheduled': 60_000, 'boosts.scheduled': 60_000, 'dates.sweep': 5 * 60_000, 'invites.sweep': 10 * 60_000 }),
 };
 
 export function startInlineSweeps() {

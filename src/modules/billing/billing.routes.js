@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { ok } from '../../common/response.js';
-import { parse } from '../../common/validate.js';
+import { idParam, parse } from '../../common/validate.js';
 import { badRequest } from '../../common/errors.js';
 import { billingProvider } from '../../providers/index.js';
+import { boostSchedule, cancelBoost, scheduleBoost } from './boostSchedule.service.js';
 import * as billing from './billing.service.js';
 
 /** Plans, purchases and entitlements for members (FR-MON-01..05). */
@@ -46,6 +47,21 @@ billingRouter.get('/me/purchases', async (req, res) => {
 
 billingRouter.post('/me/boosts', async (req, res) => {
   ok(res, await billing.startBoost(req.user, req), 201);
+});
+
+/** Boosts to start later, with suggested times in the member's own time zone. */
+billingRouter.get('/me/boosts/schedule', async (req, res) => {
+  const { utcOffsetMinutes } = parse(z.object({ utcOffsetMinutes: z.coerce.number().int().min(-840).max(840).optional() }), req.query);
+  ok(res, await boostSchedule(req.user.user_id, utcOffsetMinutes));
+});
+
+billingRouter.post('/me/boosts/schedule', async (req, res) => {
+  const { startAt } = parse(z.object({ startAt: z.coerce.date() }).strict(), req.body);
+  ok(res, await scheduleBoost(req.user, startAt), 201);
+});
+
+billingRouter.delete('/me/boosts/schedule/:id', async (req, res) => {
+  ok(res, await cancelBoost(req.user.user_id, parse(idParam, req.params.id)));
 });
 
 billingRouter.put('/me/incognito', async (req, res) => {

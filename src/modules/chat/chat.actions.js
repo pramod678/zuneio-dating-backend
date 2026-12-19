@@ -12,7 +12,8 @@ import { requireFeature } from '../billing/billing.service.js';
 import { analyzeMessage, isMassMessage } from './chat.safety.js';
 import { decryptBody, messageContext } from './message.codec.js';
 import { assertMediaAllowed } from './chat.media.js';
-import { deliverNewMessage, enforceSendLimits, messageInclude, messageView, participantView, receiptsFor, visibleTo } from './chat.service.js';
+import { isVideo } from './chat.cards.js';
+import { deliverNewMessage, enforceSendLimits, isGift, messageInclude, messageView, participantView, receiptsFor, visibleTo } from './chat.service.js';
 
 /**
  * WhatsApp-style message actions: forward, delete for me, delete for everyone, and star.
@@ -68,7 +69,8 @@ export async function forwardMessage(user, conversationId, messageId, targetIds)
   }
   if (FEATURE_FOR_KIND[kind]) await requireFeature(meId, ...FEATURE_FOR_KIND[kind]);
   const text = decryptBody(msg) ?? '';
-  if (kind === 'date' || (kind === 'text' && !text)) throw badRequest('MSG_FORWARD_NOT_ALLOWED', 'This message can’t be forwarded');
+  // A gift is paid for and meant for one person; a copy of its text would pass for another. A video was recorded for one person too.
+  if (kind === 'date' || isGift(msg) || isVideo(msg) || (kind === 'text' && !text)) throw badRequest('MSG_FORWARD_NOT_ALLOWED', 'This message can’t be forwarded');
 
   const results = [];
   for (const target of targets) {

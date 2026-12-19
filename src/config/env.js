@@ -121,6 +121,9 @@ const schema = z.object({
   // an old MODERATION_PROVIDER=vision setting is read as local, so a server still configured that way
   // keeps working.
   MODERATION_PROVIDER: z.preprocess((v) => (v === 'vision' ? 'local' : v), z.enum(['manual', 'local']).default('local')),
+  // Optional: the ffmpeg program (a path, or just `ffmpeg`). With it, a few pictures from each video message go through
+  // the same local check as photos. Without it videos still work, and the receiver is told that nobody checked them.
+  FFMPEG_PATH: optional(z.string().min(1)),
   // local (default) = self-hosted face match of the selfie against the approved profile photos: a clear
   // match is approved, anything else goes to staff. manual = staff review every selfie.
   VERIFICATION_PROVIDER: z.enum(['manual', 'local']).default('local'),
